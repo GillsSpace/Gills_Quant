@@ -36,31 +36,23 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.test_dir = Path(tempfile.mkdtemp())
 
         self.orig_data_path = DataManager.data_path
-        self.orig_hot_path = DataManager.hot_path
-        self.orig_cold_path = DataManager.cold_path
         self.orig_current_path = DataManager.current_path
-        self.orig_hot_path_db = DataManager.hot_path_db
         self.orig_staging_path = DataManager.staging_path
         self.orig_months_path = DataManager.months_path
-        self.orig_history_1d_path = DataManager.history_1d_path
+        self.orig_historic_daily_path = DataManager.historic_daily_path
         self.orig_reference_path = DataManager.reference_path
         self.orig_log_path = DataManager.log_path
         self.orig_master_universe = DataManager.master_universe
-        self.orig_retention_days = DataManager.hot_data_retention_days
         self.orig_um_dict = UM.universe_dict.copy()
 
         DataManager.data_path = self.test_dir / 'data'
-        DataManager.hot_path = DataManager.data_path / 'hot'
-        DataManager.cold_path = DataManager.data_path / 'cold'
         DataManager.current_path = DataManager.data_path / 'current'
-        DataManager.hot_path_db = DataManager.hot_path / 'master_db.zarr'
         DataManager.staging_path = DataManager.data_path / 'staging'
         DataManager.months_path = DataManager.data_path / 'months'
-        DataManager.history_1d_path = DataManager.data_path / 'history_1d'
+        DataManager.historic_daily_path = DataManager.data_path / 'historic_daily'
         DataManager.reference_path = DataManager.data_path / 'reference'
         DataManager.log_path = self.test_dir / 'logs'
         DataManager.master_universe = 'u_test'
-        DataManager.hot_data_retention_days = 30
 
         UM.universe_dict['u_test'] = {'in': [], 'out': []}
 
@@ -78,17 +70,13 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.update_status_patcher.stop()
 
         DataManager.data_path = self.orig_data_path
-        DataManager.hot_path = self.orig_hot_path
-        DataManager.cold_path = self.orig_cold_path
         DataManager.current_path = self.orig_current_path
-        DataManager.hot_path_db = self.orig_hot_path_db
         DataManager.staging_path = self.orig_staging_path
         DataManager.months_path = self.orig_months_path
-        DataManager.history_1d_path = self.orig_history_1d_path
+        DataManager.historic_daily_path = self.orig_historic_daily_path
         DataManager.reference_path = self.orig_reference_path
         DataManager.log_path = self.orig_log_path
         DataManager.master_universe = self.orig_master_universe
-        DataManager.hot_data_retention_days = self.orig_retention_days
         UM.universe_dict = self.orig_um_dict
 
         shutil.rmtree(self.test_dir, ignore_errors=True)
@@ -99,7 +87,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     def test_init_creates_lakehouse_directories_and_preserves_constants(self):
         self.assertTrue((DataManager.data_path / 'staging').exists())
         self.assertTrue((DataManager.data_path / 'months').exists())
-        self.assertTrue((DataManager.data_path / 'history_1d').exists())
+        self.assertTrue((DataManager.data_path / 'historic_daily').exists())
         self.assertTrue((DataManager.data_path / 'reference').exists())
         self.assertTrue(DataManager.log_path.exists())
         self.assertEqual(len(DataManager.quote_fields), 36)
@@ -184,7 +172,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertEqual(aapl_0935["bar_volume_5m"], 250_000)
 
         # Verify compact_month produces quotes_5m.parquet + SHA256SUMS
-        DataManager.make_month_cold_backup(8, 2026, overwrite_existing=True)
+        DataManager.compact_month(8, 2026, overwrite_existing=True)
         m_dir = DataManager.data_path / "months" / "2026-08"
         self.assertTrue((m_dir / "quotes_5m.parquet").exists())
         self.assertTrue((m_dir / "SHA256SUMS").exists())
@@ -274,8 +262,8 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertAlmostEqual(row_2006["close"], 91.12, places=2)
         self.assertEqual(row_2006["volume"], 25367239)
 
-        # Save to history_1d/bars_1d.parquet and append an EOD quote bar
-        ps.atomic_write_parquet(df_unadj, DataManager.data_path / "history_1d" / "bars_1d.parquet")
+        # Save to historic_daily/bars_1d.parquet and append an EOD quote bar
+        ps.atomic_write_parquet(df_unadj, DataManager.data_path / "historic_daily" / "bars_1d.parquet")
         eod_quotes = pl.DataFrame([{
             "ident": "AAPL",
             "quote.openPrice": 352.07,
@@ -328,7 +316,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertAlmostEqual(rows[0]["fundamental.revenue"], 109_417_000_000.0)
 
         ed_df = rows_to_edgar_df(rows)
-        all_ed_path = DataManager.data_path / "history_1d" / "edgar_filings_all.parquet"
+        all_ed_path = DataManager.data_path / "historic_daily" / "edgar_filings_all.parquet"
         ps.atomic_write_parquet(ed_df, all_ed_path)
 
         # July 31 filing must appear inside August's self-contained edgar_filings.parquet baseline!
@@ -353,15 +341,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertEqual(stats["num_days"], 3)
         self.assertEqual(stats["num_idents"], 2)
 
-        ds_hot = DataManager.return_hot_store()
-        self.assertIsNotNone(ds_hot)
-        self.assertIn("5m", ds_hot.data_vars)
-        ds_hot.close()
+        ds_compat = self.cat.to_legacy_xarray(start="2026-11-10", end="2026-11-12")
+        self.assertIsNotNone(ds_compat)
+        self.assertIn("5m", ds_compat.data_vars)
+        ds_compat.close()
 
         DataManager.create_backup()
-        shutil.rmtree(DataManager.data_path / "months")
-        DataManager.insert_backup(remove_existing=True)
-        self.assertTrue((DataManager.data_path / "months").exists())
+        backup_dir = DataManager.data_path.parent / "data_backup"
+        self.assertTrue((backup_dir / "months").exists())
+        self.assertGreaterEqual(DataManager.get_lakehouse_disk_size_mb(), 0.0)
+        compact_res = DataManager.compact_staging_days()
+        self.assertEqual(compact_res["num_days_after"], 3)
 
     @patch("logic.lib_edgar.urllib.request.urlopen")
     def test_update_ticker_cik_map_isolated(self, mock_urlopen):
@@ -450,6 +440,37 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertIn("2026-12-07", days_saved)
         self.assertIn("2026-11-27", days_saved)
         self.assertNotIn("2026-11-26", days_saved)
+
+    @patch("logic.DataManager.UM.return_universe_quotes_raw")
+    def test_polars_freq_rth_time_overrides_and_asset_type(self, mock_raw):
+        """Verify Polars freq guardrails, rth + start_time/end_time overrides, and asset_type validation."""
+        for t in ("08:00", "09:30", "12:00", "12:15", "13:00", "15:00", "15:30", "17:00"):
+            mock_raw.return_value = (pl.DataFrame([{"ident": "AAPL", "quote.mark": 200.0}]), [])
+            DataManager.save_qVar_data("2026-08-14", t)
+
+        # Daily / non-intraday freq on 5m quotes must raise ValueError
+        with self.assertRaises(ValueError):
+            self.cat.quotes(day="2026-08-14", freq="1d")
+        with self.assertRaises(ValueError):
+            self.cat.quotes(day="2026-08-14", freq="1w")
+        with self.assertRaises(ValueError):
+            self.cat.quotes(day="2026-08-14", freq="7m")
+
+        # Polars duration resampling ('15m', '1h')
+        q_15m = self.cat.quotes(day="2026-08-14", rth=True, freq="15m")
+        self.assertEqual(q_15m["time"].to_list(), ["09:30", "12:00", "12:15", "13:00", "15:00", "15:30"])
+        q_1h = self.cat.quotes(day="2026-08-14", rth=True, freq="1h")
+        self.assertEqual(q_1h["time"].to_list(), ["12:00", "13:00", "15:00"])
+
+        # rth=True with explicit start_time / end_time overrides 09:30..16:00 clock bounds
+        q_midday = self.cat.quotes(day="2026-08-14", rth=True, start_time="12:00", end_time="15:00")
+        self.assertEqual(q_midday["time"].to_list(), ["12:00", "12:15", "13:00", "15:00"])
+
+        # asset_type validation rejects unknown values
+        with self.assertRaises(ValueError):
+            self.cat.available_idents(asset_type="crypto")
+        with self.assertRaises(ValueError):
+            self.cat.panel(["quote.mark"], asset_type="bonds")
 
 
 if __name__ == "__main__":

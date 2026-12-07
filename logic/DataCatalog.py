@@ -159,7 +159,7 @@ class Panel:
 
 class DataCatalog:
     """
-    Unified lazy/columnar reader over staging/, months/YYYY-MM/, and history_1d/.
+    Unified lazy/columnar reader over staging/, months/YYYY-MM/, and historic_daily/.
     """
 
     def __init__(self, data_path: str | Path | None = None):
@@ -289,20 +289,31 @@ class DataCatalog:
                         days_found.add(d_val.strftime('%Y-%m-%d'))
         return sorted(days_found)
 
+    @staticmethod
+    def _normalize_asset_type(asset_type: str) -> str:
+        at_norm = str(asset_type).lower().strip()
+        if at_norm == 'all':
+            return 'all'
+        if at_norm in ('stock', 'stocks'):
+            return 'stocks'
+        if at_norm in ('fund', 'funds'):
+            return 'funds'
+        raise ValueError(f"Invalid asset_type '{asset_type}'. Expected 'all', 'stocks', or 'funds'.")
+
     def available_idents(
         self,
         start: str | None = None,
         end: str | None = None,
-        asset_type: str = 'all',
+        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
     ) -> list[str]:
         s_dt = date.fromisoformat(start[:10]) if start else None
         e_dt = date.fromisoformat(end[:10]) if end else None
         p = self.paths()
 
         # Check point-in-time universe_1d.parquet first when filtering by asset_type
-        at_norm = asset_type.lower().strip()
-        if at_norm in ('stock', 'stocks', 'fund', 'funds'):
-            target_t = 'stock' if at_norm.startswith('stock') else 'fund'
+        at_norm = self._normalize_asset_type(asset_type)
+        if at_norm in ('stocks', 'funds'):
+            target_t = 'stock' if at_norm == 'stocks' else 'fund'
             u_files = sorted(p['months'].glob('*/universe_1d.parquet')) if p['months'].exists() else []
             if u_files:
                 lf = pl.scan_parquet(u_files)
@@ -387,14 +398,36 @@ class DataCatalog:
         start: str | None = None,
         end: str | None = None,
         day: str | None = None,
-        rth_only: bool = False,
+        rth: bool = False,
+        start_time: str | None = None,
+        end_time: str | None = None,
         freq: str = '5m',
     ) -> pl.DataFrame:
+        import re as _re
+        f_norm = str(freq).lower().strip()
+        if f_norm != '5m':
+            m = _re.fullmatch(r'(\d+)(m|h)', f_norm)
+            if not m:
+                raise ValueError(
+                    f"Unsupported intraday frequency '{freq}' for 5m store. "
+                    "Use Polars intraday durations ('5m', '10m', '15m', '30m', '1h', '2h', '4h'), "
+                    "use start_time='16:00', end_time='16:00' for 16:00 ET intraday snapshots, "
+                    "or call bars_1d() / panel_1d() for historic daily data."
+                )
+            step_m = int(m.group(1)) * (60 if m.group(2) == 'h' else 1)
+            if step_m < 5 or step_m % 5 != 0:
+                raise ValueError(
+                    f"Intraday freq '{freq}' must be a multiple of 5m (e.g. '5m', '15m', '30m', '1h')."
+                )
+
         if day is not None:
             start = day[:10]
             end = day[:10]
         s_dt = date.fromisoformat(start[:10]) if start else None
         e_dt = date.fromisoformat(end[:10]) if end else None
+
+        t_start = start_time if start_time is not None else ('09:30' if rth else None)
+        t_end = end_time if end_time is not None else ('16:00' if rth else None)
 
         req_vars: list[str] | None = None
         if vars is not None:
@@ -429,10 +462,14 @@ class DataCatalog:
                 lf = lf.filter(~pl.col('day').is_in(list(excl)))
             if req_idents is not None:
                 lf = lf.filter(pl.col('ident').is_in(req_idents))
-            if rth_only:
-                lf = lf.filter((pl.col('time') >= '09:30') & (pl.col('time') <= '16:00'))
-            if freq != '5m':
-                lf = self._apply_freq_filter(lf, freq)
+            if rth:
+                lf = lf.filter(pl.col('day').dt.weekday() <= 5)
+            if t_start is not None:
+                lf = lf.filter(pl.col('time') >= t_start)
+            if t_end is not None:
+                lf = lf.filter(pl.col('time') <= t_end)
+            if f_norm != '5m':
+                lf = self._apply_freq_filter(lf, f_norm)
 
             schema_names = set(lf.collect_schema().names())
             if read_cols is not None:
@@ -459,13 +496,23 @@ class DataCatalog:
 
     @staticmethod
     def _apply_freq_filter(lf: pl.LazyFrame, freq: str) -> pl.LazyFrame:
-        f = freq.lower().strip()
-        if f in ('5m', '5min'):
+        import re as _re
+        f = str(freq).lower().strip()
+        if f == '5m':
             return lf
-        mins_map = {'10m': 10, '15m': 15, '30m': 30, '1h': 60, '60m': 60, '2h': 120, '4h': 240}
-        if f in ('1d', 'day', 'daily'):
-            return lf.filter(pl.col('time') == '16:00')
-        step = mins_map.get(f, 5)
+        m = _re.fullmatch(r'(\d+)(m|h)', f)
+        if not m:
+            raise ValueError(
+                f"Unsupported intraday frequency '{freq}' for 5m store. "
+                "Use Polars intraday durations ('5m', '10m', '15m', '30m', '1h', '2h', '4h'), "
+                "use start_time='16:00', end_time='16:00' for 16:00 ET intraday snapshots, "
+                "or call bars_1d() / panel_1d() for historic daily data."
+            )
+        step = int(m.group(1)) * (60 if m.group(2) == 'h' else 1)
+        if step < 5 or step % 5 != 0:
+            raise ValueError(
+                f"Intraday freq '{freq}' must be a multiple of 5m (e.g. '5m', '15m', '30m', '1h')."
+            )
         mins_col = pl.col('time').str.slice(0, 2).cast(pl.Int32) * 60 + pl.col('time').str.slice(3, 2).cast(pl.Int32)
         return lf.filter((mins_col % step) == 0)
 
@@ -509,7 +556,7 @@ class DataCatalog:
         use_all_history: bool = False,
     ) -> pl.DataFrame:
         p = self.paths()
-        all_ca = p['history_1d'] / 'corporate_actions_all.parquet'
+        all_ca = p['historic_daily'] / 'corporate_actions_all.parquet'
         if use_all_history and all_ca.exists():
             ca_files = [all_ca]
         else:
@@ -538,7 +585,7 @@ class DataCatalog:
         use_all_history: bool = False,
     ) -> pl.DataFrame:
         p = self.paths()
-        all_ed = p['history_1d'] / 'edgar_filings_all.parquet'
+        all_ed = p['historic_daily'] / 'edgar_filings_all.parquet'
         if use_all_history and all_ed.exists():
             files = [all_ed]
         else:
@@ -584,10 +631,10 @@ class DataCatalog:
     ) -> pl.DataFrame:
         """
         Reads raw 20-year ACTUAL (unadjusted as-traded) daily OHLCV rows from
-        `data/history_1d/bars_1d.parquet` with predicate pushdown.
+        `data/historic_daily/bars_1d.parquet` with predicate pushdown.
         """
         from logic.lib_parquet import BARS_1D_SCHEMA
-        bars_file = self.paths()['history_1d'] / 'bars_1d.parquet'
+        bars_file = self.paths()['historic_daily'] / 'bars_1d.parquet'
         if not bars_file.exists():
             return pl.DataFrame(schema=BARS_1D_SCHEMA)
         lf = pl.scan_parquet(bars_file)
@@ -605,7 +652,7 @@ class DataCatalog:
         ident: str | Sequence[str] | None = None,
         start: str | None = None,
         end: str | None = None,
-        asset_type: str = 'all',
+        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
     ) -> pl.DataFrame:
         """
         Reads daily point-in-time `u00` universe snapshots (`sector`, `industry`, `type`,
@@ -623,9 +670,9 @@ class DataCatalog:
         if ident is not None:
             req_idents = [ident] if isinstance(ident, str) else list(ident)
             lf = lf.filter(pl.col('ident').is_in(req_idents))
-        at_norm = asset_type.lower().strip()
-        if at_norm in ('stock', 'stocks', 'fund', 'funds'):
-            target_t = 'stock' if at_norm.startswith('stock') else 'fund'
+        at_norm = self._normalize_asset_type(asset_type)
+        if at_norm in ('stocks', 'funds'):
+            target_t = 'stock' if at_norm == 'stocks' else 'fund'
             lf = lf.filter(pl.col('type').str.to_lowercase() == target_t)
         return lf.collect().sort(['day', 'ident'])
 
@@ -714,9 +761,11 @@ class DataCatalog:
         end: str | None = None,
         idents: Sequence[str] | None = None,
         freq: str = '5m',
-        rth_only: bool = True,
+        rth: bool = True,
+        start_time: str | None = None,
+        end_time: str | None = None,
         adjust: bool = True,
-        asset_type: str = 'all',
+        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
         as_of_day: str | None = None,
     ) -> WideMatrix:
         p = self.panel(
@@ -725,7 +774,9 @@ class DataCatalog:
             end=end,
             idents=idents,
             freq=freq,
-            rth_only=rth_only,
+            rth=rth,
+            start_time=start_time,
+            end_time=end_time,
             adjust=adjust,
             asset_type=asset_type,
             as_of_day=as_of_day,
@@ -740,13 +791,16 @@ class DataCatalog:
         end: str | None = None,
         idents: Sequence[str] | None = None,
         freq: str = '5m',
-        rth_only: bool = True,
+        rth: bool = True,
+        start_time: str | None = None,
+        end_time: str | None = None,
         adjust: bool = True,
-        asset_type: str = 'all',
+        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
         as_of_day: str | None = None,
     ) -> Panel:
         var_list = [vars] if isinstance(vars, str) else list(vars)
-        target_idents = sorted(idents) if idents is not None else self.available_idents(start=start, end=end, asset_type=asset_type)
+        at_norm = self._normalize_asset_type(asset_type)
+        target_idents = sorted(idents) if idents is not None else self.available_idents(start=start, end=end, asset_type=at_norm)
         if not target_idents:
             return Panel({v: np.empty((0, 0)) for v in var_list}, np.array([]), [])
 
@@ -759,10 +813,12 @@ class DataCatalog:
             ident=target_idents,
             start=start,
             end=end,
-            rth_only=rth_only,
+            rth=rth,
+            start_time=start_time,
+            end_time=end_time,
             freq=freq,
         )
-        if rth_only and not q_df.is_empty():
+        if rth and not q_df.is_empty():
             # Exclude Saturdays & Sundays
             q_df = q_df.filter(pl.col('day').dt.weekday() <= 5)
 
@@ -903,25 +959,26 @@ class DataCatalog:
         idents: Sequence[str] | None = None,
         adjust: Literal['none', 'split', 'total_return'] = 'total_return',
         edgar_period: Literal['Q', 'FY'] = 'Q',
-        asset_type: str = 'all',
+        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
         as_of_day: str | None = None,
     ) -> Panel:
         """
-        Loads 20-year daily actual-price OHLCV (`data/history_1d/bars_1d.parquet`) paired seamlessly
+        Loads 20-year daily actual-price OHLCV (`data/historic_daily/bars_1d.parquet`) paired seamlessly
         with 18-year point-in-time SEC EDGAR fundamentals (`edgar_filings_all.parquet`) and
         20-year splits & cash dividends (`corporate_actions_all.parquet`).
         """
         var_list = [vars] if isinstance(vars, str) else list(vars)
+        at_norm = self._normalize_asset_type(asset_type)
         p = self.paths()
-        bars_file = p['history_1d'] / 'bars_1d.parquet'
+        bars_file = p['historic_daily'] / 'bars_1d.parquet'
         if not bars_file.exists():
             return Panel({v: np.empty((0, 0)) for v in var_list}, np.array([]), [])
 
         resolved_idents = list(idents) if idents is not None else None
-        if resolved_idents is None and asset_type.lower().strip() != 'all':
-            resolved_idents = self.available_idents(start=start, end=end, asset_type=asset_type)
-        elif resolved_idents is not None and asset_type.lower().strip() != 'all':
-            allowed = set(self.available_idents(start=start, end=end, asset_type=asset_type))
+        if resolved_idents is None and at_norm != 'all':
+            resolved_idents = self.available_idents(start=start, end=end, asset_type=at_norm)
+        elif resolved_idents is not None and at_norm != 'all':
+            allowed = set(self.available_idents(start=start, end=end, asset_type=at_norm))
             resolved_idents = [s for s in resolved_idents if s in allowed]
 
         s_dt = date.fromisoformat(start[:10])

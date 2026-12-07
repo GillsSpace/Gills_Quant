@@ -3,6 +3,7 @@
 Lean operating guide for coding agents. Keep context small, edits minimal, and changes committed.
 
 ## 1. Context & Token Discipline (READ THIS FIRST)
+- **Global Design Decisions**: Read [GDD.md](GDD.md) for authoritative rules on `5m` vs `1d` stores, Polars frequency notation, `asset_type`, `rth` + `start_time`/`end_time`, and data architecture.
 - **Search before reading**: Locate symbols with `grep -rn` (`--exclude-dir={.venv,.git,data,logs,interface/cache}`) before calling `read_file`. Read only the needed `StartLine..EndLine` slice (<150 lines). Never read large modules (`lib_parquet.py`, `DataCatalog.py`, `DataManager.py`, `lib_edgar.py`) in full.
 - **Skip heavy docs/data**: Do NOT read `docs/`, `data/`, or `logs/` unless the task specifically targets them. Inspect logs with `tail -n 100` and Parquet files with `.schema` / `.head(5)` only.
 - **No broad exploration**: Use the map below to jump straight to the target file.
@@ -19,7 +20,7 @@ Lean operating guide for coding agents. Keep context small, edits minimal, and c
 - `interface/`: Flask portal (`app.py`, `pages.py`, `api.py`, `libs/`, `templates/`). UI/docs caches belong strictly in `interface/cache/` (never in `data/`).
 - `mobile_app/backend/`: Tailscale FastAPI token sync (`gills_quant_mobile.service`).
 - `strategies/`: `StrategiesBase.py`, `Backtester.py`, `ExecutionBridge.py`, `StrategyLedger.py`, `gill_01_paper_runner.py`, `implementations/`.
-- `data/`: `staging/`, `months/YYYY-MM/`, `history_1d/`, `reference/`, `paper/`. **Do NOT touch `data/hot/` or `data/cold/` unless explicitly asked.**
+- `data/`: `staging/`, `months/YYYY-MM/`, `historic_daily/`, `reference/`, `paper/`. **Do NOT touch `data/hot/` or `data/cold/` unless explicitly asked.**
 - `secrets/` (git-ignored): `config.json` (IPs, ports, Ntfy/Healthchecks), `keys.json`, `tokens.db`. Never print or commit secrets.
 
 ## 3. Design & Operational Rules

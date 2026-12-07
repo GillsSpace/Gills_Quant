@@ -31,13 +31,8 @@ class TestDataWindow(unittest.TestCase):
             avail_syms = set(cat.available_idents(start=self.days[-10], end=self.days[-1])) if len(self.days) >= 10 else set()
             preferred = [s for s in ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL"] if s in avail_syms]
             self.symbols = preferred if len(preferred) >= 5 else sorted(avail_syms)[:5]
-        elif DataManager.hot_path_db.exists():
-            ds = xr.open_zarr(DataManager.hot_path_db, consolidated=True)
-            self.days = sorted([str(d) for d in ds.day.values])
-            self.symbols = [str(s) for s in ds.ident.values[:5]]
-            ds.close()
         else:
-            self.skipTest("Neither Parquet Lakehouse nor Hot database found.")
+            self.skipTest("Parquet Lakehouse not found.")
 
         if len(self.days) < 10:
             self.skipTest("Insufficient days in database for test.")

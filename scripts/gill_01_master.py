@@ -74,7 +74,6 @@ def step_daily_fundamentals(dm: DM, date_str: str):
     dm.save_fVar_data(date_str)
     dm.save_corporate_actions_for_day(date_str)
     update_status({"fundamental_data_pulled_today": True})
-    update_cron_status("fundamental_retry", "Completed")
 
 
 def step_universe_regeneration(dm: DM, next_day: str, token_ok: bool):
@@ -90,20 +89,20 @@ def step_universe_regeneration(dm: DM, next_day: str, token_ok: bool):
     })
 
 
-def step_retention_trim(dm: DM):
-    trim_stats = dm.retention_trim_db() or {}
+def step_staging_compaction(dm: DM):
+    trim_stats = dm.compact_staging_days() or {}
     update_status({
-        "hot_db_active_days_count": trim_stats.get("num_days_after", 0),
-        "hot_db_disk_size_mb": dm.get_hot_db_disk_size_mb(),
+        "lakehouse_active_days_count": trim_stats.get("num_days_after", 0),
+        "lakehouse_disk_size_mb": dm.get_lakehouse_disk_size_mb(),
     })
 
 
 def step_monthly_compaction(dm: DM, date_str: str):
     month, year = int(date_str[5:7]), int(date_str[0:4])
-    dm.make_month_cold_backup(month=month, year=year, overwrite_existing=True)
+    dm.compact_month(month=month, year=year, overwrite_existing=True)
     prev_month = 12 if month == 1 else (month - 1)
     prev_year = year - 1 if month == 1 else year
-    dm.make_month_cold_backup(month=prev_month, year=prev_year, overwrite_existing=True)
+    dm.compact_month(month=prev_month, year=prev_year, overwrite_existing=True)
     # Refresh UI /database metrics cache in interface/cache/daily_metrics.parquet
     try:
         from interface.libs.lib_metrics import refresh_daily_metrics_cache
@@ -184,8 +183,8 @@ def run_tick(daemon_mode: bool = False):
         now_time_str=time_str,
         fn=lambda: step_universe_regeneration(dm, next_day, token_ok),
     )
-    run_daily("retention_trim",      after="23:40", now_time_str=time_str, fn=lambda: step_retention_trim(dm))
-    run_daily("monthly_cold_backup", after="23:45", now_time_str=time_str, fn=lambda: step_monthly_compaction(dm, date_str))
+    run_daily("staging_compaction", after="23:40", now_time_str=time_str, fn=lambda: step_staging_compaction(dm))
+    run_daily("monthly_compaction", after="23:45", now_time_str=time_str, fn=lambda: step_monthly_compaction(dm, date_str))
     run_daily("daily_notification",  after="23:55", now_time_str=time_str, fn=send_daily_notification)
 
     if not daemon_mode:

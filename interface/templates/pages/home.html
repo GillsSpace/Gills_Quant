@@ -29,7 +29,7 @@
                                 <span class="quant-data-val green">{{ stats.last_pull_tickers }} / {{ stats.status_json.get('u00_symbols_count', stats.num_idents) }} Tickers</span>
                             </div>
                             <div class="quant-data-row">
-                                <span class="quant-data-label" data-tooltip="Count of active quote variables populated out of 36 schema fields in master_db.zarr (includes bid, ask, last, mark, volume, etc.).">Schema Coverage</span>
+                                <span class="quant-data-label" data-tooltip="Count of active quote variables populated out of 36 schema fields in the 5m Parquet Lakehouse (includes bid, ask, last, mark, volume, etc.).">Schema Coverage</span>
                                 <span class="quant-data-val">{{ stats.last_pull_vars }} / {{ stats.num_qVars }} Quote Vars</span>
                             </div>
                             <div class="quant-data-row">
@@ -65,17 +65,17 @@
                                 <div class="status-dot {{ stats.db_health | lower | replace(' ', '-') if stats else 'healthy' }}"></div>
                                 <div class="metric-main-val" style="margin-bottom: 0;">{{ stats.db_health }}</div>
                             </div>
-                            <div class="metric-sub-text" style="margin-top: 0.5rem;">Size on Disk: <span>{{ stats.status_json.get('hot_db_disk_size_mb', stats.db_size_mb) }} MB</span></div>
+                            <div class="metric-sub-text" style="margin-top: 0.5rem;">Size on Disk: <span>{{ stats.status_json.get('lakehouse_disk_size_mb', stats.db_size_mb) }} MB</span></div>
                         </div>
                         
                         <div class="quant-data-list">
                             <div class="quant-data-row">
-                                <span class="quant-data-label" data-tooltip="Historical day slices currently retained in master_db.zarr (retention policy trims data older than 180 days at 23:40 nightly).">Active Window</span>
-                                <span class="quant-data-val">{{ stats.status_json.get('hot_db_active_days_count', stats.num_days) }} / {{ stats.retention_days }} Days Retention</span>
+                                <span class="quant-data-label" data-tooltip="Total trading/calendar days stored across the 5m Parquet Lakehouse (months/ + staging/).">Recorded 5m Days</span>
+                                <span class="quant-data-val">{{ stats.status_json.get('lakehouse_active_days_count', stats.num_days) }} Days</span>
                             </div>
                             <div class="quant-data-row">
-                                <span class="quant-data-label" data-tooltip="Total number of unique ticker symbol coordinates currently allocated in the Zarr database array (includes active u00 symbols plus retained historical tickers).">Symbols in Hot DB</span>
-                                <span class="quant-data-val">{{ stats.status_json.get('hot_db_symbols_count', stats.num_idents) }} Tickers</span>
+                                <span class="quant-data-label" data-tooltip="Total unique ticker symbols recorded across the Parquet Lakehouse (active u00 symbols plus historical membership).">Lakehouse Tickers</span>
+                                <span class="quant-data-val">{{ stats.num_idents }} Tickers</span>
                             </div>
                             <div class="quant-data-row">
                                 <span class="quant-data-label" data-tooltip="Number of active trading symbols matching u00 inclusion criteria (AMEX/NASDAQ/NYSE, average 30-day volume > 400K shares).">Universe u00 Active</span>

@@ -129,8 +129,8 @@ class DataWindow:
         self,
         start_day: Optional[str] = None,
         end_day: Optional[str] = None,
-        start_time: str = "00:00",
-        end_time: str = "23:55",
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
         exclude_weekends: bool = True,
         exclude_non_trading_hours: bool = True,
         set_times: Optional[List[str]] = None,
@@ -174,8 +174,10 @@ class DataWindow:
         self.exclude_weekends = exclude_weekends
         self.include_weekends = not exclude_weekends
         self.exclude_non_trading_hours = exclude_non_trading_hours
-        self.start_time = start_time
-        self.end_time = end_time
+        self._custom_start_time = start_time
+        self._custom_end_time = end_time
+        self.start_time = start_time or "00:00"
+        self.end_time = end_time or "23:55"
         self.set_times = set_times
         self.frequency = frequency
         self.sampling_frequency = frequency
@@ -277,8 +279,8 @@ class DataWindow:
             cadence=self.frequency,
             exclude_non_trading_hours=self.exclude_non_trading_hours,
             set_times=self.set_times,
-            start_time=self.start_time,
-            end_time=self.end_time,
+            start_time=self._custom_start_time,
+            end_time=self._custom_end_time,
         )
 
         # Point-in-time Corporate Action Factor Maps: symbol -> {day: factor}
@@ -332,11 +334,13 @@ class DataWindow:
 
         if use_custom_times is not None:
             valid = [t for t in time_slots if t in use_custom_times]
-        elif use_trading_hours:
-            valid = [t for t in time_slots if "09:30" <= t <= "16:00"]
         else:
-            s_t = start_time or self.start_time or "00:00"
-            e_t = end_time or self.end_time or "23:55"
+            s_t = start_time if start_time is not None else (
+                self._custom_start_time if self._custom_start_time is not None else ("09:30" if use_trading_hours else self.start_time)
+            )
+            e_t = end_time if end_time is not None else (
+                self._custom_end_time if self._custom_end_time is not None else ("16:00" if use_trading_hours else self.end_time)
+            )
             valid = [t for t in time_slots if s_t <= t <= e_t]
 
         if as_of_time:
@@ -370,7 +374,7 @@ class DataWindow:
             if not pq_days and start_day is None:
                 pq_days = cat.available_days()
             if pq_days:
-                s_use = pq_days[0] if start_day is not None else pq_days[max(0, len(pq_days) - DataManager.hot_data_retention_days)]
+                s_use = pq_days[0] if start_day is not None else pq_days[max(0, len(pq_days) - 180)]
                 e_use = pq_days[-1]
                 need_fvars = list(dict.fromkeys((self.fvars or []) + ['quote.closePrice', 'corporate.splitRatio', 'corporate.divAmount']))
                 ds_pq = cat.to_legacy_xarray(

@@ -8,6 +8,7 @@ from logic.DataManager import DataManager
 from logic.DataCatalog import DataCatalog
 
 DAILY_METRICS_CACHE_FILE = Path(__file__).resolve().parent.parent / 'cache' / 'daily_metrics.parquet'
+DISPLAY_WINDOW_DAYS = 180  # Telemetry chart display window (all months are retained permanently)
 
 
 def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str, dict]:
@@ -20,7 +21,7 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
     if not all_days:
         return {}
 
-    cutoff = (datetime.now().date() - timedelta(days=DataManager.hot_data_retention_days)).strftime('%Y-%m-%d')
+    cutoff = (datetime.now().date() - timedelta(days=DISPLAY_WINDOW_DAYS)).strftime('%Y-%m-%d')
     chronological_days = [d for d in all_days if d >= cutoff] or all_days[-60:]
     today_str = chronological_days[-1]
     yesterday_str = chronological_days[-2] if len(chronological_days) > 1 else today_str
@@ -119,7 +120,7 @@ def get_parquet_database_info() -> dict | None:
     if not all_days:
         return None
 
-    cutoff = (datetime.now().date() - timedelta(days=DataManager.hot_data_retention_days)).strftime('%Y-%m-%d')
+    cutoff = (datetime.now().date() - timedelta(days=DISPLAY_WINDOW_DAYS)).strftime('%Y-%m-%d')
     chronological_days = [d for d in all_days if d >= cutoff] or all_days[-60:]
     today_str = chronological_days[-1]
     yesterday_str = chronological_days[-2] if len(chronological_days) > 1 else today_str
@@ -196,6 +197,7 @@ def get_parquet_database_info() -> dict | None:
 
     p = cat.paths()
     months_dirs = sorted([m for m in p['months'].iterdir() if m.is_dir()]) if p['months'].exists() else []
+    staging_dirs = [s for s in p['staging'].iterdir() if s.is_dir()] if p['staging'].exists() else []
     months_bytes = sum(
         os.path.getsize(os.path.join(dp, fn))
         for m_dir in months_dirs
@@ -203,12 +205,39 @@ def get_parquet_database_info() -> dict | None:
         for fn in fns
         if os.path.exists(os.path.join(dp, fn))
     )
-    hist_bytes = sum(
+    staging_bytes = sum(
         os.path.getsize(os.path.join(dp, fn))
-        for dp, _, fns in (os.walk(p['history_1d']) if p['history_1d'].exists() else [])
+        for dp, _, fns in (os.walk(p['staging']) if p['staging'].exists() else [])
         for fn in fns
         if os.path.exists(os.path.join(dp, fn))
     )
+    hist_bytes = sum(
+        os.path.getsize(os.path.join(dp, fn))
+        for dp, _, fns in (os.walk(p['historic_daily']) if p['historic_daily'].exists() else [])
+        for fn in fns
+        if os.path.exists(os.path.join(dp, fn))
+    )
+
+    bars_1d_file = p['historic_daily'] / 'bars_1d.parquet'
+    bars_1d_symbols = 0
+    bars_1d_span = 'N/A'
+    if bars_1d_file.exists():
+        try:
+            meta_row = pl.scan_parquet(bars_1d_file).select([
+                pl.col('day').min().alias('min_d'),
+                pl.col('day').max().alias('max_d'),
+                pl.col('ident').n_unique().alias('syms'),
+            ]).collect().row(0, named=True)
+            bars_1d_symbols = int(meta_row['syms'] or 0)
+            if meta_row['min_d'] and meta_row['max_d']:
+                bars_1d_span = f"{meta_row['min_d'].strftime('%Y-%m-%d')} – {meta_row['max_d'].strftime('%Y-%m-%d')}"
+        except Exception:
+            pass
+
+    edgar_all_file = p['historic_daily'] / 'edgar_filings_all.parquet'
+    ca_all_file = p['historic_daily'] / 'corporate_actions_all.parquet'
+    edgar_all_mb = round(edgar_all_file.stat().st_size / (1024 * 1024), 1) if edgar_all_file.exists() else 0.0
+    ca_all_mb = round(ca_all_file.stat().st_size / (1024 * 1024), 1) if ca_all_file.exists() else 0.0
 
     qvars_all = sorted(list(DataManager.quote_fields) + list(DataManager.extra_quote_fields))
     fvars_all = sorted(list(DataManager.fundamental_fields) + list(DataManager.extra_fundamental_fields))
@@ -236,9 +265,14 @@ def get_parquet_database_info() -> dict | None:
         'num_qvars': len(qvars_all),
         'num_fvars': len(fvars_all),
         'path': str(p['months']),
-        'retention': DataManager.hot_data_retention_days,
-        'cold_path': str(p['history_1d'] if hist_bytes > 0 else p['months']),
-        'cold_size_gb': round((months_bytes + hist_bytes) / (1024 ** 3), 3),
-        'cold_months_count': len(months_dirs),
-        'db_size_gb': round(months_bytes / (1024 ** 3), 3),
+        'months_count': len(months_dirs),
+        'staging_days_count': len(staging_dirs),
+        'db_size_gb': round((months_bytes + staging_bytes) / (1024 ** 3), 3),
+        'historic_daily_path': str(p['historic_daily']),
+        'historic_daily_size_gb': round(hist_bytes / (1024 ** 3), 3),
+        'bars_1d_symbols': bars_1d_symbols,
+        'bars_1d_span': bars_1d_span,
+        'edgar_all_mb': edgar_all_mb,
+        'ca_all_mb': ca_all_mb,
+        'total_lakehouse_gb': round((months_bytes + staging_bytes + hist_bytes) / (1024 ** 3), 3),
     }

@@ -5,7 +5,7 @@ File: logic/lib_parquet.py
 Manages atomic 5-minute quote staging (`data/staging/`), daily & monthly compaction
 (`data/months/YYYY-MM/`), self-contained monthly SHA256SUMS manifests, daily Schwab
 fundamentals, multi-provider corporate actions (Polygon/Massive + Alpaca + Schwab),
-20-year actual-price daily OHLCV (`data/history_1d/`), and server-downtime backfill.
+20-year actual-price daily OHLCV (`data/historic_daily/`), and server-downtime backfill.
 """
 
 from __future__ import annotations
@@ -161,7 +161,7 @@ def get_paths(data_path: Path | None = None) -> dict[str, Path]:
         'base': base,
         'staging': base / 'staging',
         'months': base / 'months',
-        'history_1d': base / 'history_1d',
+        'historic_daily': base / 'historic_daily',
         'reference': base / 'reference',
     }
 
@@ -636,7 +636,7 @@ def compact_month(
             temp_today_pq.unlink(missing_ok=True)
 
     # Sync self-contained monthly edgar_filings.parquet if global EDGAR history exists
-    all_edgar = paths['history_1d'] / 'edgar_filings_all.parquet'
+    all_edgar = paths['historic_daily'] / 'edgar_filings_all.parquet'
     if all_edgar.exists() and month_dir.exists():
         try:
             from logic.lib_edgar import sync_month_edgar_parquet
@@ -761,13 +761,13 @@ def append_daily_bars_from_quotes(
 ) -> int:
     """
     Appends/upserts today's actual (unadjusted as-traded) daily OHLCV bar across all symbols
-    into data/history_1d/bars_1d.parquet directly from the post-close batch quotes() snapshot
+    into data/historic_daily/bars_1d.parquet directly from the post-close batch quotes() snapshot
     in <0.1s with ZERO per-stock price_history API calls.
     """
     if quotes_df is None or quotes_df.is_empty():
         return 0
     paths = get_paths(data_path)
-    bars_path = paths['history_1d'] / 'bars_1d.parquet'
+    bars_path = paths['historic_daily'] / 'bars_1d.parquet'
     day_val = date.fromisoformat(day_str[:10])
 
     df = quotes_df.filter(pl.col('ident') != 'errors') if 'ident' in quotes_df.columns else quotes_df
@@ -892,7 +892,7 @@ def save_corporate_actions_range(
       1. Polygon/Massive market-wide v3 splits & dividends (Primary — 2 HTTP calls total)
       2. Alpaca CorporateActionsClient over [start-45d, end+15d] (Secondary — catches stock_dividends & symbol renames)
       3. Local Schwab fundamentals_1d.parquet fallback (Tertiary — divExDate == ex_date)
-    Upserts into months/YYYY-MM/corporate_actions.parquet and history_1d/corporate_actions_all.parquet.
+        Upserts into months/YYYY-MM/corporate_actions.parquet and historic_daily/corporate_actions_all.parquet.
     """
     paths = get_paths(data_path)
     s_str = start_day[:10]
@@ -1162,8 +1162,8 @@ def save_corporate_actions_range(
             atomic_write_parquet(m_slice, ca_path)
         cur_m = m_next
 
-    # Upsert into history_1d/corporate_actions_all.parquet when present or on live path
-    all_ca_path = paths['history_1d'] / 'corporate_actions_all.parquet'
+    # Upsert into historic_daily/corporate_actions_all.parquet when present or on live path
+    all_ca_path = paths['historic_daily'] / 'corporate_actions_all.parquet'
     if is_live_path or all_ca_path.exists():
         if all_ca_path.exists():
             existing_all = pl.read_parquet(all_ca_path).filter(~((pl.col('ex_date') >= s_dt) & (pl.col('ex_date') <= e_dt)))

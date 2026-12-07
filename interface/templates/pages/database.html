@@ -11,10 +11,10 @@
     <!-- HEADER -->
     <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.5rem;">
         <h1 style="font-size: 2.5rem; font-weight: bold; color: var(--heading-color); font-style: normal;">Database Explorer</h1>
-        <span class="quant-tag">ZARR STORE</span>
+        <span class="quant-tag">PARQUET LAKEHOUSE</span>
     </div>
     <p style="color: var(--sub-color); font-size: 1.15rem; margin-bottom: 2rem; font-style: italic; line-height: 1.6;">
-        Explore stored timeseries data, active universe tickers, and multi-dimensional schema variables in your local Zarr database store.
+        Explore 5-minute intraday Parquet partitions, 20-year historic daily OHLCV/EDGAR tables, active universe tickers, and schema variables.
     </p>
 
     <!-- TAB BUTTONS -->
@@ -35,13 +35,13 @@
             <!-- ROW 1: STORAGE SPECS & DATASET STRUCTURE (3 CARDS) -->
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; margin-bottom: 2rem;">
                 
-                <!-- CARD 1: HOT STORAGE SPECS -->
+                <!-- CARD 1: 5M INTRADAY LAKEHOUSE -->
                 <div class="quant-box border-blue">
                     <div class="quant-head">
-                        <div class="quant-title">HOT STORAGE SPECS</div>
-                        <div class="quant-tag">HOT ZARR STORE</div>
+                        <div class="quant-title">5M INTRADAY LAKEHOUSE</div>
+                        <div class="quant-tag">PARQUET MONTHS</div>
                     </div>
-                    <div class="quant-sub">Active database location, format, and retention policy</div>
+                    <div class="quant-sub">Point-in-time u00 5m quote ticks, daily fundamentals, and universe snapshots</div>
                     <div class="quant-body">
                         <div class="metric-highlight">
                             <div class="metric-main-val">{{ db_info.db_size_gb }} GB</div>
@@ -49,72 +49,72 @@
                         </div>
                         <div class="quant-data-list">
                             <div class="quant-data-row">
-                                <span class="quant-data-label" data-tooltip="Consolidated Xarray Zarr storage engine optimized for ultra-fast time-series slicing.">Array Format</span>
-                                <span class="quant-data-val">Zarr (xarray)</span>
+                                <span class="quant-data-label" data-tooltip="Columnar Zstd-compressed Parquet partitions queried via Polars lazy predicate pushdown.">Storage Format</span>
+                                <span class="quant-data-val">Zstd Parquet (Polars)</span>
                             </div>
                             <div class="quant-data-row">
-                                <span class="quant-data-label" data-tooltip="Data older than retention window is automatically trimmed during nightly cleanup.">Retention Policy</span>
-                                <span class="quant-data-val">{{ db_info.retention }} Days Window</span>
+                                <span class="quant-data-label" data-tooltip="Self-contained monthly directories (months/YYYY-MM/) plus active intraday staging folders.">Partitions</span>
+                                <span class="quant-data-val">{{ db_info.months_count }} Months ({{ db_info.staging_days_count }} staging)</span>
                             </div>
                             <div class="quant-data-row">
-                                <span class="quant-data-label" data-tooltip="Total active day slices currently stored in hot database.">Recorded Days</span>
+                                <span class="quant-data-label" data-tooltip="Total distinct trading/calendar days stored across the 5m intraday Parquet Lakehouse.">Recorded Days</span>
                                 <span class="quant-data-val">{{ db_info.num_days }} Days</span>
                             </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- CARD 2: COLD STORAGE SPECS -->
+                <!-- CARD 2: HISTORIC DAILY STORE -->
                 <div class="quant-box border-blue">
                     <div class="quant-head">
-                        <div class="quant-title">COLD STORAGE SPECS</div>
-                        <div class="quant-tag">COLD BACKUPS</div>
+                        <div class="quant-title">HISTORIC DAILY STORE</div>
+                        <div class="quant-tag">20-YR DAILY</div>
                     </div>
-                    <div class="quant-sub">Archived monthly Zarr database stores and historical backups</div>
+                    <div class="quant-sub">Actual unadjusted daily OHLCV, corporate actions, and PIT SEC EDGAR filings</div>
                     <div class="quant-body">
                         <div class="metric-highlight">
-                            <div class="metric-main-val">{{ db_info.cold_size_gb }} GB</div>
-                            <div class="metric-sub-text">Path: <span style="font-family: var(--font-mono); font-size: 0.8rem; word-break: break-all;">{{ db_info.cold_path }}</span></div>
+                            <div class="metric-main-val">{{ db_info.historic_daily_size_gb }} GB</div>
+                            <div class="metric-sub-text">Path: <span style="font-family: var(--font-mono); font-size: 0.8rem; word-break: break-all;">{{ db_info.historic_daily_path }}</span></div>
                         </div>
                         <div class="quant-data-list">
                             <div class="quant-data-row">
-                                <span class="quant-data-label" data-tooltip="Archived monthly Zarr database stores created during monthly cold backup routines.">Archived Months</span>
-                                <span class="quant-data-val">{{ db_info.cold_months_count }} Months</span>
+                                <span class="quant-data-label" data-tooltip="Unique symbols and date coverage inside data/historic_daily/bars_1d.parquet.">Daily Bars Span</span>
+                                <span class="quant-data-val">{{ "{:,}".format(db_info.bars_1d_symbols) }} Syms ({{ db_info.bars_1d_span }})</span>
                             </div>
                             <div class="quant-data-row">
-                                <span class="quant-data-label" data-tooltip="Format of monthly backup files stored in cold directory.">Backup Format</span>
-                                <span class="quant-data-val">Zarr Monthly Datasets</span>
+                                <span class="quant-data-label" data-tooltip="Multi-decade SEC XBRL filings (edgar_filings_all.parquet) and splits/dividends (corporate_actions_all.parquet).">EDGAR / Actions</span>
+                                <span class="quant-data-val">{{ db_info.edgar_all_mb }} MB / {{ db_info.ca_all_mb }} MB</span>
                             </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- CARD 3: DATASET STRUCTURE -->
+                <!-- CARD 3: LAKEHOUSE SCHEMA -->
                 <div class="quant-box border-blue">
                     <div class="quant-head">
-                        <div class="quant-title">DATASET STRUCTURE</div>
-                        <div class="quant-tag">2 ARRAYS</div>
+                        <div class="quant-title">LAKEHOUSE SCHEMA</div>
+                        <div class="quant-tag">3 TABLES</div>
                     </div>
-                    <div class="quant-sub">Multi-dimensional dataset coordinates: day, time, ident, qVar, fVar</div>
+                    <div class="quant-sub">Columnar Parquet tables: quotes_5m, fundamentals_1d, and historic bars_1d</div>
                     <div class="quant-body">
                         <div class="metric-highlight">
-                            <div class="metric-main-val">5m &amp; 1d Arrays</div>
-                            <div class="metric-sub-text">High-Frequency Quotes + Daily Fundamentals</div>
+                            <div class="metric-main-val">{{ db_info.total_lakehouse_gb }} GB Total</div>
+                            <div class="metric-sub-text">5m Intraday Quotes + 1d Fundamentals &amp; Historic Bars</div>
                         </div>
                         <div class="quant-data-list">
                             <div class="quant-data-row" style="flex-direction: column; align-items: flex-start; gap: 0.25rem;">
                                 <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
-                                    <span class="quant-data-label" style="color: var(--accent-blue);" data-tooltip="High-frequency 4D array updated every 5 minutes during market hours.">5m Quote Array (4D)</span>
-                                    <span class="quant-data-val">{{ db_info.num_days }}d × {{ db_info.num_times }}t × {{ db_info.num_idents }}s × {{ db_info.num_qvars }}v</span>
+                                    <span class="quant-data-label" style="color: var(--accent-blue);" data-tooltip="5-minute quote table updated 24/7 across active u00 symbols (naturally survivorship-bias-free).">5m Quotes (quotes_5m)</span>
+                                    <span class="quant-data-val">{{ db_info.num_days }}d × {{ db_info.num_times }}t × {{ db_info.num_qvars }} cols</span>
                                 </div>
-                                <span style="font-size: 0.75rem; color: var(--card-sub-color); font-family: var(--font-mono);">Dimensions: [day, time, ident, qVar]</span>
+                                <span style="font-size: 0.75rem; color: var(--card-sub-color); font-family: var(--font-mono);">Keys: [day, time, ts, ident]</span>
                             </div>
                             <div class="quant-data-row" style="flex-direction: column; align-items: flex-start; gap: 0.25rem; margin-top: 0.4rem;">
                                 <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
-                                    <span class="quant-data-label" style="color: var(--accent-gold);" data-tooltip="Daily 3D array updated nightly at 04:00 AM with corporate &amp; fundamental metrics.">1d Fundamental Array (3D)</span>
-                                    <span class="quant-data-val">{{ db_info.num_days }}d × {{ db_info.num_idents }}s × {{ db_info.num_fvars }}v</span>
+                                    <span class="quant-data-label" style="color: var(--accent-gold);" data-tooltip="Daily Schwab fundamentals (04:00 AM) paired with 20-year unadjusted daily OHLCV (bars_1d).">1d Fundamentals &amp; bars_1d</span>
+                                    <span class="quant-data-val">{{ db_info.num_idents }}s × {{ db_info.num_fvars }} fund cols</span>
                                 </div>
-                                <span style="font-size: 0.75rem; color: var(--card-sub-color); font-family: var(--font-mono);">Dimensions: [day, ident, fVar]</span>
+                                <span style="font-size: 0.75rem; color: var(--card-sub-color); font-family: var(--font-mono);">Keys: [day, ident] (+ OHLCV)</span>
                             </div>
                         </div>
                     </div>
@@ -217,8 +217,8 @@
             </div>
             {% else %}
             <div class="quant-box border-gold" style="padding: 2rem; text-align: center;">
-                <h3 style="color: #ef4444; font-family: var(--font-disp); margin-bottom: 0.5rem;">Zarr Store Offline</h3>
-                <p style="color: var(--sub-color);">Could not connect to the database. Ensure master_db.zarr is populated and accessible.</p>
+                <h3 style="color: #ef4444; font-family: var(--font-disp); margin-bottom: 0.5rem;">Parquet Lakehouse Offline</h3>
+                <p style="color: var(--sub-color);">Could not locate Parquet Lakehouse partitions in data/months/ or data/staging/.</p>
             </div>
             {% endif %}
         </div>
@@ -234,7 +234,7 @@
                         <div class="quant-title">CLOSE PRICES VS QUOTE MARKS</div>
                         <div class="quant-tag">TIMESERIES</div>
                     </div>
-                    <div class="quant-sub">Compares daily recorded close prices (1d array) with actively updated quote mark tickers (5m array)</div>
+                    <div class="quant-sub">Compares daily recorded close prices (1d fundamentals) with actively updated quote mark tickers (5m quotes)</div>
                     <div class="quant-body">
                         <div id="plotly-chart" style="width: 100%; height: 340px;"></div>
                     </div>
@@ -265,13 +265,13 @@
                                 <thead>
                                     <tr style="border-bottom: 2px solid var(--card-divider); color: var(--card-label-color); font-family: var(--font-disp); font-size: 0.775rem; text-transform: uppercase; letter-spacing: 0.08em;">
                                         <th style="padding: 0.65rem 0.85rem; text-align: left;">
-                                            <span class="quant-th-label" data-tooltip="Trading date string (YYYY-MM-DD) corresponding to the daily Zarr database slice.">Date</span>
+                                            <span class="quant-th-label" data-tooltip="Trading date string (YYYY-MM-DD) corresponding to the daily Parquet Lakehouse slice.">Date</span>
                                         </th>
                                         <th style="padding: 0.65rem 0.85rem; text-align: right;">
-                                            <span class="quant-th-label align-right" data-tooltip="Count of active tickers with non-null daily close price records stored in the 1d fundamental dataset for this day.">Close Prices</span>
+                                            <span class="quant-th-label align-right" data-tooltip="Count of active tickers with non-null daily close price records stored in fundamentals_1d.parquet for this day.">Close Prices</span>
                                         </th>
                                         <th style="padding: 0.65rem 0.85rem; text-align: right;">
-                                            <span class="quant-th-label align-right" data-tooltip="Count of unique ticker symbols with at least one valid 5-minute quote mark recorded in the 5m quote dataset for this day.">Quote Marks</span>
+                                            <span class="quant-th-label align-right" data-tooltip="Count of unique ticker symbols with at least one valid 5-minute quote mark recorded in quotes_5m for this day.">Quote Marks</span>
                                         </th>
                                         <th style="padding: 0.65rem 0.85rem; text-align: right;">
                                             <span class="quant-th-label align-right" data-tooltip="Percentage of missing Null/NaN values across standard daytime quote variables (excludes extended hours and HTB fields). Low values indicate complete data ingestion.">Std Quote NaN</span>
@@ -283,7 +283,7 @@
                                             <span class="quant-th-label align-right" data-tooltip="Percentage of Null/NaN values across Hard-to-Borrow short parameters (populated when short borrow fees are published by brokers).">HTB NaN</span>
                                         </th>
                                         <th style="padding: 0.65rem 0.85rem; text-align: right;">
-                                            <span class="quant-th-label align-right" data-tooltip="Overall Null/NaN density percentage across all quote variables in the 5m dataset array for this day.">Total NaN %</span>
+                                            <span class="quant-th-label align-right" data-tooltip="Overall Null/NaN density percentage across all quote variables in the 5m Parquet partition for this day.">Total NaN %</span>
                                         </th>
                                         <th style="padding: 0.65rem 0.85rem; text-align: center;">
                                             <span class="quant-th-label align-center" data-tooltip="Data ingestion status for the trading day: Populated (active market data recorded) vs Empty.">Status</span>
@@ -647,6 +647,26 @@
         font-weight: 700;
         color: var(--card-val-color);
     }
+    .range-btn {
+        background: transparent;
+        border: 1px solid var(--card-divider);
+        color: var(--card-sub-color);
+        font-family: var(--font-mono);
+        font-size: 0.72rem;
+        font-weight: 600;
+        padding: 0.25rem 0.55rem;
+        cursor: pointer;
+        transition: all 0.15s ease;
+    }
+    .range-btn:hover {
+        border-color: var(--accent-blue);
+        color: var(--card-val-color);
+    }
+    .range-btn.active-range {
+        background-color: var(--accent-blue);
+        border-color: var(--accent-blue);
+        color: #ffffff;
+    }
 
     @keyframes spin {
         0% { transform: rotate(0deg); }
@@ -871,19 +891,38 @@
         }
     }
 
+    let currentModalSymbol = null;
+    let currentModalRange = '1Y';
+
     function openTickerModal(symbol) {
         const modal = document.getElementById('ticker-modal');
         const loading = document.getElementById('modal-loading');
         const body = document.getElementById('modal-body');
-        
+
+        currentModalSymbol = symbol;
+        currentModalRange = '1Y';
         document.getElementById('modal-ticker-symbol').innerText = symbol;
         document.getElementById('modal-ticker-name').innerText = 'Loading company metadata...';
-        
+
         loading.style.display = 'flex';
         body.style.display = 'none';
         modal.classList.add('active');
-        
-        fetch('/api/ticker/' + symbol)
+
+        loadTickerRange('1Y', true);
+    }
+
+    function loadTickerRange(range, isInitial = false) {
+        if (!currentModalSymbol) return;
+        currentModalRange = range;
+
+        document.querySelectorAll('.range-btn').forEach(btn => {
+            btn.classList.toggle('active-range', btn.getAttribute('data-range') === range);
+        });
+
+        const loading = document.getElementById('modal-loading');
+        const body = document.getElementById('modal-body');
+
+        fetch('/api/ticker/' + encodeURIComponent(currentModalSymbol) + '?range=' + encodeURIComponent(range))
             .then(res => {
                 if (!res.ok) throw new Error('API failure');
                 return res.json();
@@ -891,31 +930,39 @@
             .then(data => {
                 loading.style.display = 'none';
                 body.style.display = 'block';
-                
-                document.getElementById('modal-ticker-name').innerText = data.asset_type || '';
-                document.getElementById('stat-exchange').innerText = data.exchange;
-                document.getElementById('stat-asset-type').innerText = data.asset_type;
-                document.getElementById('stat-close').innerText = data.latest_close !== 'N/A' ? '$' + data.latest_close : 'N/A';
-                document.getElementById('stat-pe').innerText = data.pe_ratio;
-                document.getElementById('stat-eps').innerText = data.eps !== 'N/A' ? '$' + data.eps : 'N/A';
-                document.getElementById('stat-div').innerText = data.div_yield !== 'N/A' ? data.div_yield + ' (' + (data.div_freq || 'N/A') + ')' : 'N/A';
-                document.getElementById('stat-vol').innerText = data.volume_10d + ' / ' + data.volume_1yr;
-                document.getElementById('stat-lifespan').innerText = data.total_days + ' Days (' + (data.first_date ? data.first_date.substring(5) : '') + ' to ' + (data.last_date ? data.last_date.substring(5) : '') + ')';
-                
-                renderDetailChart(data.chart_dates, data.chart_prices, symbol);
+
+                const catBadge = data.asset_category === 'fund' ? 'FUND / ETF' : 'STOCK';
+                document.getElementById('modal-ticker-name').innerText = (data.name || data.asset_type || '') + ' · ' + catBadge;
+                document.getElementById('modal-data-source-badge').innerText = data.data_source || '1d Historic Daily';
+
+                const grid = document.getElementById('modal-metrics-grid');
+                if (Array.isArray(data.metrics)) {
+                    grid.innerHTML = data.metrics.map(m => {
+                        const valStyle = m.accent ? 'color: var(--accent-blue);' : 'font-size: 0.92rem; line-height: 1.25;';
+                        return `<div class="modal-stat-card">
+                            <div class="modal-stat-label">${m.label}</div>
+                            <div class="modal-stat-value" style="${valStyle}">${m.value}</div>
+                        </div>`;
+                    }).join('');
+                }
+
+                renderDetailChart(data.chart_dates, data.chart_prices, currentModalSymbol, data.data_source);
             })
             .catch(err => {
                 console.error(err);
-                document.getElementById('modal-ticker-name').innerText = 'Error loading ticker stats';
-                loading.innerHTML = '<div style="color: #ef4444; font-weight: 600; text-align: center; margin-top: 1rem;">Failed to fetch ticker stats.</div>';
+                if (isInitial) {
+                    document.getElementById('modal-ticker-name').innerText = 'Error loading ticker stats';
+                    loading.innerHTML = '<div style="color: #ef4444; font-weight: 600; text-align: center; margin-top: 1rem;">Failed to fetch ticker stats.</div>';
+                }
             });
     }
 
-    function renderDetailChart(dates, prices, symbol) {
+    function renderDetailChart(dates, prices, symbol, dataSource) {
         const style = getComputedStyle(document.documentElement);
         const cardValColor = style.getPropertyValue('--card-val-color').trim() || '#f8fafc';
         const cardDivider = style.getPropertyValue('--card-divider').trim() || '#334155';
         const accentBlue = style.getPropertyValue('--accent-blue').trim() || '#2f5fa6';
+        const isIntraday = (dataSource || '').includes('5m');
 
         const trace = {
             x: dates,
@@ -924,7 +971,7 @@
             type: 'scatter',
             mode: 'lines',
             line: { color: accentBlue, width: 2 },
-            hovertemplate: '<b>Date:</b> %{x}<br><b>Price:</b> $%{y:.2f}<extra></extra>'
+            hovertemplate: (isIntraday ? '<b>Time:</b> %{x}' : '<b>Date:</b> %{x}') + '<br><b>Price:</b> $%{y:.2f}<extra></extra>'
         };
 
         const layout = {
@@ -934,7 +981,8 @@
                 gridcolor: cardDivider,
                 tickcolor: cardDivider,
                 tickfont: { color: cardValColor, family: 'IBM Plex Mono, monospace', size: 10 },
-                type: 'date'
+                type: isIntraday ? 'category' : 'date',
+                nticks: isIntraday ? 8 : undefined
             },
             yaxis: {
                 gridcolor: cardDivider,
@@ -974,43 +1022,24 @@
         
         <!-- Modal Body -->
         <div id="modal-body" style="display: none;">
-            <div class="modal-grid">
-                <div class="modal-stat-card">
-                    <div class="modal-stat-label">Exchange</div>
-                    <div id="stat-exchange" class="modal-stat-value">NASDAQ</div>
-                </div>
-                <div class="modal-stat-card">
-                    <div class="modal-stat-label">Asset Type</div>
-                    <div id="stat-asset-type" class="modal-stat-value" style="font-size: 0.85rem; line-height: 1.2; word-break: break-word;">Common Stock</div>
-                </div>
-                <div class="modal-stat-card">
-                    <div class="modal-stat-label">Latest Close</div>
-                    <div id="stat-close" class="modal-stat-value" style="color: var(--accent-blue);">$182.45</div>
-                </div>
-                <div class="modal-stat-card">
-                    <div class="modal-stat-label">P/E Ratio</div>
-                    <div id="stat-pe" class="modal-stat-value">28.5</div>
-                </div>
-                <div class="modal-stat-card">
-                    <div class="modal-stat-label">EPS</div>
-                    <div id="stat-eps" class="modal-stat-value">$6.13</div>
-                </div>
-                <div class="modal-stat-card">
-                    <div class="modal-stat-label">Div Yield</div>
-                    <div id="stat-div" class="modal-stat-value">0.52% (Q)</div>
-                </div>
-                <div class="modal-stat-card">
-                    <div class="modal-stat-label">10D / 1Y Vol</div>
-                    <div id="stat-vol" class="modal-stat-value">52.3M / 53M</div>
-                </div>
-                <div class="modal-stat-card">
-                    <div class="modal-stat-label">Lifespan</div>
-                    <div id="stat-lifespan" class="modal-stat-value" style="font-size: 0.9rem;">131 Days</div>
-                </div>
-            </div>
-            
+            <div id="modal-metrics-grid" class="modal-grid"></div>
+
             <div class="quant-box border-blue" style="padding: 1rem; margin-top: 1.25rem;">
-                <h4 style="font-family: var(--font-disp); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700; color: var(--card-title-color); margin: 0 0 0.75rem 0;">Historical Price Trend (Daily Close)</h4>
+                <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem; margin-bottom: 0.75rem;">
+                    <div style="display: flex; align-items: center; gap: 0.6rem;">
+                        <h4 style="font-family: var(--font-disp); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700; color: var(--card-title-color); margin: 0;">Price Trend</h4>
+                        <span id="modal-data-source-badge" class="quant-tag" style="font-size: 0.65rem; padding: 0.12rem 0.45rem;">1d Historic Daily</span>
+                    </div>
+                    <div style="display: flex; gap: 0.3rem;">
+                        <button type="button" class="range-btn" data-range="1D" onclick="loadTickerRange('1D')">1D</button>
+                        <button type="button" class="range-btn" data-range="5D" onclick="loadTickerRange('5D')">5D</button>
+                        <button type="button" class="range-btn" data-range="1M" onclick="loadTickerRange('1M')">1M</button>
+                        <button type="button" class="range-btn" data-range="6M" onclick="loadTickerRange('6M')">6M</button>
+                        <button type="button" class="range-btn active-range" data-range="1Y" onclick="loadTickerRange('1Y')">1Y</button>
+                        <button type="button" class="range-btn" data-range="5Y" onclick="loadTickerRange('5Y')">5Y</button>
+                        <button type="button" class="range-btn" data-range="ALL" onclick="loadTickerRange('ALL')">ALL</button>
+                    </div>
+                </div>
                 <div id="ticker-history-chart" style="width: 100%; height: 250px;"></div>
             </div>
         </div>

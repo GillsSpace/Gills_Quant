@@ -105,64 +105,55 @@ def get_cron_pipeline_matrix():
             'time': '04:00 AM',
             'event': 'daily_fundamentals',
             'name': 'Daily Fundamental & Corporate Actions Ingestion',
-            'script': 'dm.save_fVar_data() & save_corporate_actions()',
-            'description': 'Writes 76 fundamental variables & Alpaca corporate splits/dividends into 1d Zarr array.',
+            'script': 'dm.save_fVar_data() & save_corporate_actions_for_day()',
+            'description': 'Writes daily Schwab fundamental variables & corporate splits/dividends into Parquet Lakehouse (with inline retries).',
             'frequency': 'Daily at 04:00 AM',
             'status': get_job_status('daily_fundamentals', '04:00 AM', '04:00')
         },
         {
-            'time': '04:30 AM',
-            'event': 'fundamental_retry',
-            'name': 'Fundamental Data Retry Fallback',
-            'script': 'dm.save_fVar_data() [Retry]',
-            'description': 'Fallback execution run if 04:00 AM fundamental data ingestion was incomplete.',
-            'frequency': 'Daily at 04:30 AM',
-            'status': get_job_status('fundamental_retry', '04:30 AM', '04:30')
-        },
-        {
             'time': '09:30 – 16:00',
-            'event': 'market_hours_trading',
-            'name': 'Market Hours Trading Window',
-            'script': 'Market Hours Active Trading Execution',
-            'description': 'Monitors market hours trading window across Monday through Friday.',
-            'frequency': 'Mon-Fri 09:30 - 16:00',
-            'status': get_job_status('market_hours_trading', '09:30 – 16:00', '09:30')
+            'event': 'paper_tick',
+            'name': 'NYSE RTH Paper Trading Runner',
+            'script': 'run_paper_tick(date, time)',
+            'description': 'Runs active paper strategies on each 5m boundary during NYSE regular trading hours (holiday/early-close aware).',
+            'frequency': 'Mon-Fri 09:30 - 16:00 ET',
+            'status': get_job_status('paper_tick', '09:30 – 16:00', '09:30')
         },
         {
             'time': '5-Min Cadence',
             'event': 'quote_ingestion',
             'name': 'High-Frequency Quote Ingestion',
             'script': 'dm.save_qVar_data(date, time)',
-            'description': 'Pulls live level-1 Schwab quote snapshots across u00 universe and writes to 5m Zarr array.',
+            'description': 'Pulls live level-1 Schwab quote snapshots across u00 universe and writes atomic 5m ticks to data/staging/ (+ EOD 1d bar snapshot).',
             'frequency': 'Every 5 Mins (288 Daily Bars)',
             'status': 'Active'
         },
         {
             'time': '23:30 PM',
             'event': 'universe_regeneration',
-            'name': 'Universe Regeneration & Day Shell Addition',
-            'script': 'UM.regen_csv("u00") & dm.add_db_day_shell()',
-            'description': 'Re-scans universe criteria, creates tomorrow day shell, and backfills missing days/splits.',
+            'name': 'Universe Regeneration & Maintenance',
+            'script': 'UM.regen_csv("u00") & backfill',
+            'description': 'Re-scans universe criteria, records point-in-time universe_1d snapshot, and backfills missing days/new symbols.',
             'frequency': 'Daily at 23:30 PM',
             'status': get_job_status('universe_regeneration', '23:30 PM', '23:30')
         },
         {
             'time': '23:40 PM',
-            'event': 'retention_trim',
-            'name': '180-Day Retention Trimming',
-            'script': 'dm.retention_trim_db()',
-            'description': 'Trims historical data older than 180-day retention window and consolidates Zarr store.',
+            'event': 'staging_compaction',
+            'name': 'Daily Staging Compaction',
+            'script': 'dm.compact_staging_days()',
+            'description': 'Compacts completed 5m staging tick folders into daily Zstd Parquet files.',
             'frequency': 'Daily at 23:40 PM',
-            'status': get_job_status('retention_trim', '23:40 PM', '23:40')
+            'status': get_job_status('staging_compaction', '23:40 PM', '23:40')
         },
         {
             'time': '23:45 PM',
-            'event': 'monthly_cold_backup',
+            'event': 'monthly_compaction',
             'name': 'Monthly Parquet Archive Compaction',
-            'script': 'dm.make_month_cold_backup()',
+            'script': 'dm.compact_month()',
             'description': 'Compacts active and previous month slices into sorted Zstd Parquet archives + SHA256SUMS.',
             'frequency': 'Daily at 23:45 PM',
-            'status': get_job_status('monthly_cold_backup', '23:45 PM', '23:45')
+            'status': get_job_status('monthly_compaction', '23:45 PM', '23:45')
         },
         {
             'time': '23:55 PM',

@@ -13,10 +13,9 @@ DEFAULT_CRON_STATUS = {
     "sec_rss_filings": "Scheduled",
     "sec_xbrl_facts": "Scheduled",
     "daily_fundamentals": "Scheduled",
-    "fundamental_retry": "Standby",
     "universe_regeneration": "Scheduled",
-    "retention_trim": "Scheduled",
-    "monthly_cold_backup": "Scheduled",
+    "staging_compaction": "Scheduled",
+    "monthly_compaction": "Scheduled",
     "daily_notification": "Scheduled",
 }
 
@@ -32,7 +31,6 @@ DEFAULT_CONFIG = {
     "healthchecks_url": "",
     "sec_user_agent": "GillsQuantResearch contact@gillsquant.local",
     "paper_base_capital": 2500.0,
-    "hot_data_retention_days": 180,
 }
 
 _STATUS_FILE_LOCK = threading.Lock()

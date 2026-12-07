@@ -21,8 +21,7 @@ def get_dashboard_stats() -> dict | None:
         'num_idents': len(idents) if idents else len(snap),
         'num_qVars': len(DataManager.quote_fields) + len(DataManager.extra_quote_fields),
         'num_fVars': len(DataManager.fundamental_fields) + len(DataManager.extra_fundamental_fields),
-        'retention_days': DataManager.hot_data_retention_days,
-        'db_size_mb': DataManager.get_hot_db_disk_size_mb(),
+        'db_size_mb': DataManager.get_lakehouse_disk_size_mb(),
     }
 
     latest_day = str(snap['day'][0]) if 'day' in snap.columns else 'N/A'

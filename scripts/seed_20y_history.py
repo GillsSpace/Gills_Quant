@@ -2,13 +2,13 @@
 Non-Interfering, Checkpoint-Resumable 20-Year Daily & 18-Year PIT SEC EDGAR Seeder
 File: scripts/seed_20y_history.py
 
-Populates `data/history_1d/` without interfering with regular 5-minute quote ingestion:
+Populates `data/historic_daily/` without interfering with regular 5-minute quote ingestion:
   1. `corporate_actions_all.parquet` (2005-01-01 .. present splits & cash dividends via Polygon/Massive)
   2. `edgar_filings_all.parquet` (~18yr 2009..present quarterly 'Q' & annual 'FY' SEC XBRL across all u00 stocks)
      + syncs self-contained `edgar_filings.parquet` + `SHA256SUMS` into every `data/months/YYYY-MM/` folder
   3. `bars_1d.parquet` (20yr ACTUAL unadjusted as-traded daily OHLCV across all u00 symbols, reconstructed
      to the exact penny by multiplying Schwab split-adjusted daily candles by Polygon future splits)
-  4. `SHA256SUMS` integrity manifest inside `data/history_1d/`
+  4. `SHA256SUMS` integrity manifest inside `data/historic_daily/`
 
 Courtesy Yielding:
   - Never acquires `/tmp/gill_01_master.lock`
@@ -67,8 +67,8 @@ def yield_for_5m_cron_window() -> None:
 
 
 def seed_20y_corporate_actions(paths: dict[str, Path]) -> pl.DataFrame:
-    ca_all_path = paths['history_1d'] / 'corporate_actions_all.parquet'
-    done_flag = paths['history_1d'] / '.ca_20y_seeded'
+    ca_all_path = paths['historic_daily'] / 'corporate_actions_all.parquet'
+    done_flag = paths['historic_daily'] / '.ca_20y_seeded'
     if ca_all_path.exists() and done_flag.exists():
         df = pl.read_parquet(ca_all_path)
         print(f"[1/3 Corporate Actions] Already seeded ({len(df):,} events).", flush=True)
@@ -179,7 +179,7 @@ def seed_20y_corporate_actions(paths: dict[str, Path]) -> pl.DataFrame:
 
 
 def seed_18y_edgar_filings(paths: dict[str, Path]) -> None:
-    ckpt_dir = paths['history_1d'] / '_edgar_checkpoints'
+    ckpt_dir = paths['historic_daily'] / '_edgar_checkpoints'
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     done_manifest = ckpt_dir / 'completed_symbols.json'
     done_syms: set[str] = set(json.loads(done_manifest.read_text())) if done_manifest.exists() else set()
@@ -224,7 +224,7 @@ def seed_18y_edgar_filings(paths: dict[str, Path]) -> None:
     batch_files = sorted(ckpt_dir.glob('batch_*.parquet'))
     if batch_files:
         frames = [pl.read_parquet(p) for p in batch_files]
-        ed_all_path = paths['history_1d'] / 'edgar_filings_all.parquet'
+        ed_all_path = paths['historic_daily'] / 'edgar_filings_all.parquet'
         if ed_all_path.exists():
             frames.insert(0, pl.read_parquet(ed_all_path))
         merged = (
@@ -246,7 +246,7 @@ def seed_18y_edgar_filings(paths: dict[str, Path]) -> None:
 
 
 def seed_20y_daily_bars(paths: dict[str, Path], ca_df: pl.DataFrame, years: int = 20) -> None:
-    ckpt_dir = paths['history_1d'] / '_bars_checkpoints'
+    ckpt_dir = paths['historic_daily'] / '_bars_checkpoints'
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     done_manifest = ckpt_dir / 'completed_symbols.json'
     done_syms: set[str] = set(json.loads(done_manifest.read_text())) if done_manifest.exists() else set()
@@ -330,14 +330,14 @@ def seed_20y_daily_bars(paths: dict[str, Path], ca_df: pl.DataFrame, years: int 
                 pass
 
     _consolidate_bars_checkpoints(paths, ckpt_dir)
-    ps.write_sha256sums(paths['history_1d'])
+    ps.write_sha256sums(paths['historic_daily'])
 
 
 def _consolidate_bars_checkpoints(paths: dict[str, Path], ckpt_dir: Path) -> None:
     b_files = sorted(ckpt_dir.glob('batch_*.parquet'))
     if not b_files:
         return
-    bars_out = paths['history_1d'] / 'bars_1d.parquet'
+    bars_out = paths['historic_daily'] / 'bars_1d.parquet'
     frames = [pl.read_parquet(p) for p in b_files]
     if bars_out.exists():
         # Keep any newer EOD rows appended by live save_qVar_data
@@ -358,14 +358,14 @@ def main():
     args = parser.parse_args()
 
     paths = ps.get_paths(DM.data_path)
-    paths['history_1d'].mkdir(parents=True, exist_ok=True)
+    paths['historic_daily'].mkdir(parents=True, exist_ok=True)
 
     ca_df = seed_20y_corporate_actions(paths)
     if not args.skip_edgar:
         seed_18y_edgar_filings(paths)
     if not args.skip_bars:
         seed_20y_daily_bars(paths, ca_df=ca_df, years=args.years)
-    ps.write_sha256sums(paths['history_1d'])
+    ps.write_sha256sums(paths['historic_daily'])
     print("=== 20-Year History Seeding Complete! ===", flush=True)
 
 

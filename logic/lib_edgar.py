@@ -21,8 +21,8 @@ CURRENT_EDGAR_PARQUET_FILE = ROOT_DIR / 'data' / 'current' / 'current_edgar_data
 
 REFERENCE_DIR = ROOT_DIR / 'data' / 'reference'
 TICKER_CIK_PARQUET_FILE = REFERENCE_DIR / 'sec_ticker_cik.parquet'
-HISTORY_1D_DIR = ROOT_DIR / 'data' / 'history_1d'
-EDGAR_FILINGS_ALL_FILE = HISTORY_1D_DIR / 'edgar_filings_all.parquet'
+HISTORIC_DAILY_DIR = ROOT_DIR / 'data' / 'historic_daily'
+EDGAR_FILINGS_ALL_FILE = HISTORIC_DAILY_DIR / 'edgar_filings_all.parquet'
 MONTHS_DIR = ROOT_DIR / 'data' / 'months'
 
 TAG_MAP = {
@@ -872,7 +872,7 @@ def update_current_edgar_data_file(
 ) -> Any:
     """
     Incrementally updates both data/current/current_edgar_data.parquet and
-    history_1d/edgar_filings_all.parquet + current month's edgar_filings.parquet.
+    historic_daily/edgar_filings_all.parquet + current month's edgar_filings.parquet.
     """
     if universe_symbols is None:
         try:

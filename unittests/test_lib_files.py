@@ -93,16 +93,15 @@ class TestLibFiles(unittest.TestCase):
         # Check fundamental flag reset
         self.assertFalse(res['fundamental_data_pulled_today'])
 
-        # Check cron status reset with all jobs set to Scheduled / Standby
+        # Check cron status reset with all jobs set to Scheduled
         self.assertEqual(res['cron_status']['daily_status_reset'], 'Scheduled')
         self.assertEqual(res['cron_status']['sec_ticker_cik_map'], 'Scheduled')
         self.assertEqual(res['cron_status']['sec_rss_filings'], 'Scheduled')
         self.assertEqual(res['cron_status']['sec_xbrl_facts'], 'Scheduled')
         self.assertEqual(res['cron_status']['daily_fundamentals'], 'Scheduled')
-        self.assertEqual(res['cron_status']['fundamental_retry'], 'Standby')
         self.assertEqual(res['cron_status']['universe_regeneration'], 'Scheduled')
-        self.assertEqual(res['cron_status']['retention_trim'], 'Scheduled')
-        self.assertEqual(res['cron_status']['monthly_cold_backup'], 'Scheduled')
+        self.assertEqual(res['cron_status']['staging_compaction'], 'Scheduled')
+        self.assertEqual(res['cron_status']['monthly_compaction'], 'Scheduled')
         self.assertEqual(res['cron_status']['daily_notification'], 'Scheduled')
 
         # Check persistent fields preserved

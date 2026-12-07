@@ -22,7 +22,9 @@ def plot_day(
     day: str,
     var: str = 'quote.mark',
     ident: str | Sequence[str] = 'AAPL',
-    rth_only: bool = True,
+    rth: bool = True,
+    start_time: str | None = None,
+    end_time: str | None = None,
     adjust: bool = True,
     connect_gaps: bool = False,
     catalog=None,
@@ -40,8 +42,12 @@ def plot_day(
         Quote variable (`qVar`) to plot (e.g. `'quote.mark'`, `'bar_volume_5m'`, `'extended.mark'`).
     ident : str or Sequence[str], default `'AAPL'`
         Single ticker symbol or list of ticker symbols.
-    rth_only : bool, default True
+    rth : bool, default True
         If True, restricts intraday bars to regular trading hours (`09:30`–`16:00`).
+    start_time : str, optional
+        Optional daily start time (`HH:MM` ET), overriding `09:30` when set.
+    end_time : str, optional
+        Optional daily end time (`HH:MM` ET), overriding `16:00` when set.
     adjust : bool, default True
         If True, applies point-in-time split & dividend adjustments.
     connect_gaps : bool, default False
@@ -60,7 +66,9 @@ def plot_day(
         start=day,
         end=day,
         idents=idents,
-        rth_only=rth_only,
+        rth=rth,
+        start_time=start_time,
+        end_time=end_time,
         adjust=adjust,
     )
 
@@ -94,7 +102,9 @@ def plot_range(
     var: str = 'quote.mark',
     ident: str | Sequence[str] = 'AAPL',
     freq: str = '5m',
-    rth_only: bool = True,
+    rth: bool = True,
+    start_time: str | None = None,
+    end_time: str | None = None,
     adjust: str | bool = True,
     connect_gaps: bool = False,
     catalog=None,
@@ -116,8 +126,12 @@ def plot_range(
         Single ticker symbol or list of ticker symbols.
     freq : str, default `'5m'`
         Sampling frequency (`'5m'`, `'15m'`, `'30m'`, `'1h'`, or `'1d'`).
-    rth_only : bool, default True
-        For intraday frequencies, restricts bars to `09:30`–`16:00` on weekdays.
+    rth : bool, default True
+        For intraday frequencies, restricts bars to `09:30`–`16:00` on trading days.
+    start_time : str, optional
+        Optional daily start time (`HH:MM` ET), overriding `09:30` when set.
+    end_time : str, optional
+        Optional daily end time (`HH:MM` ET), overriding `16:00` when set.
     adjust : bool or str, default True
         For intraday: `True`/`False`. For `'1d'`: `'none'`, `'split'`, or `'total_return'`.
     connect_gaps : bool, default False
@@ -145,7 +159,9 @@ def plot_range(
             end=end_day,
             idents=idents,
             freq=freq,
-            rth_only=rth_only,
+            rth=rth,
+            start_time=start_time,
+            end_time=end_time,
             adjust=bool(adjust),
         )
         x_dates = w.index.to_list()

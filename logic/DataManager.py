@@ -3,7 +3,6 @@ import shutil
 import calendar
 import time as tm
 import numpy as np
-import xarray as xr
 import pandas as pd
 import polars as pl
 
@@ -21,22 +20,18 @@ from logic.DataCatalog import DataCatalog
 class DataManager:
 
     data_path = Path(__file__).resolve().parent.parent / 'data'
-    hot_path = data_path / 'hot'
-    cold_path = data_path / 'cold'
     current_path = data_path / 'current'
-    hot_path_db = hot_path / 'master_db.zarr'
     current_edgar_file = current_path / 'current_edgar_data.parquet'
 
-    # Phase 1 Unified Parquet Lakehouse directories
+    # Unified Parquet Lakehouse directories
     staging_path = data_path / 'staging'
     months_path = data_path / 'months'
-    history_1d_path = data_path / 'history_1d'
+    historic_daily_path = data_path / 'historic_daily'
     reference_path = data_path / 'reference'
 
     log_path = Path(__file__).resolve().parent.parent / 'logs'
 
     master_universe = 'u00'
-    hot_data_retention_days = 180
 
     #region Quote & Fundamental Constants (Verbatim Naming Preserved + 15 Non-Duplicate Additions)
     Q_HTB_RATE = 'reference.htbRate'
@@ -328,8 +323,8 @@ class DataManager:
     def __init__(self):
         p = ps.get_paths(self.data_path)
         for path in [
-            self.hot_path, self.cold_path, self.current_path, self.log_path,
-            p['staging'], p['months'], p['history_1d'], p['reference'],
+            self.current_path, self.log_path,
+            p['staging'], p['months'], p['historic_daily'], p['reference'],
         ]:
             os.makedirs(path, exist_ok=True)
 
@@ -367,23 +362,6 @@ class DataManager:
             f.write(f"{timestamp} - Missed idents: {missed_idents}\n")
 
     @staticmethod
-    def create_empty_day_shell(day, idents):
-        time_cords = return_time_str_range('00:00', '23:55')
-        nan_qVar_array = np.full((1, len(time_cords), len(idents), len(DataManager.quote_fields)), np.nan)
-        nan_fVar_array = np.full((1, len(idents), len(DataManager.fundamental_fields)), np.nan)
-        coords = {
-            'day': [day],
-            'time': time_cords,
-            'ident': idents,
-            'qVar': DataManager.quote_fields,
-            'fVar': DataManager.fundamental_fields,
-        }
-        return xr.Dataset(
-            {'5m': (['day', 'time', 'ident', 'qVar'], nan_qVar_array), '1d': (['day', 'ident', 'fVar'], nan_fVar_array)},
-            coords=coords,
-        )
-
-    @staticmethod
     def add_db_day_shell(day, idents_for_day=None, is_initial_creation=False):
         """
         Parquet Lakehouse requires zero pre-allocated NaN day shells.
@@ -403,7 +381,7 @@ class DataManager:
         """Initializes a fresh Parquet Lakehouse structure starting from initial_day."""
         UM.gen_csv(DataManager.master_universe)
         p = ps.get_paths(DataManager.data_path)
-        for key in ('staging', 'months', 'history_1d', 'reference'):
+        for key in ('staging', 'months', 'historic_daily', 'reference'):
             p[key].mkdir(parents=True, exist_ok=True)
         (p['months'] / str(initial_day)[:7]).mkdir(parents=True, exist_ok=True)
 
@@ -491,7 +469,7 @@ class DataManager:
         return False
 
     @staticmethod
-    def make_month_cold_backup(month, year, overwrite_existing=False):
+    def compact_month(month, year, overwrite_existing=False):
         """
         Compacts daily/staging files for (year, month) into self-contained
         data/months/YYYY-MM/quotes_5m.parquet, syncs edgar_filings.parquet, and writes SHA256SUMS.
@@ -507,7 +485,7 @@ class DataManager:
         )
 
     @staticmethod
-    def retention_trim_db():
+    def compact_staging_days():
         """
         Compacts any completed staging days into daily Parquet files (<1s).
         Monthly Parquet folders are self-contained and require zero destructive trimming.
@@ -534,11 +512,11 @@ class DataManager:
         }
 
     @staticmethod
-    def get_hot_db_disk_size_mb() -> float:
-        """Calculates total disk size (MB) of the active Parquet Lakehouse (months/ + staging/)."""
+    def get_lakehouse_disk_size_mb() -> float:
+        """Calculates total disk size (MB) of the Parquet Lakehouse (months/ + staging/ + historic_daily/)."""
         p = ps.get_paths(DataManager.data_path)
         total_size = 0
-        for root_dir in (p['months'], p['staging']):
+        for root_dir in (p['months'], p['staging'], p['historic_daily']):
             if root_dir.exists():
                 for dirpath, _, filenames in os.walk(root_dir):
                     for f in filenames:
@@ -548,31 +526,12 @@ class DataManager:
         return round(total_size / (1024 * 1024), 2)
 
     @staticmethod
-    def insert_backup(overwrite_existing_cold=False, overwrite_existing_hot=False, remove_existing=False):
-        backup_path = Path(DataManager.data_path).parent / 'data_backup'
-        if not backup_path.exists():
-            return
-        if remove_existing:
-            if DataManager.data_path.exists():
-                shutil.rmtree(DataManager.data_path)
-            shutil.copytree(backup_path, DataManager.data_path)
-            return
-        for sub in ('months', 'staging', 'history_1d', 'reference'):
-            src = backup_path / sub
-            dst = DataManager.data_path / sub
-            if src.exists():
-                if overwrite_existing_hot or overwrite_existing_cold or not dst.exists():
-                    if dst.exists():
-                        shutil.rmtree(dst)
-                    shutil.copytree(src, dst)
-
-    @staticmethod
     def create_backup():
         backup_path = Path(DataManager.data_path).parent / 'data_backup'
         if backup_path.exists():
             shutil.rmtree(backup_path)
         backup_path.mkdir(parents=True, exist_ok=True)
-        for sub in ('months', 'staging', 'history_1d', 'reference'):
+        for sub in ('months', 'staging', 'historic_daily', 'reference'):
             src = DataManager.data_path / sub
             if src.exists():
                 shutil.copytree(src, backup_path / sub)
@@ -597,31 +556,6 @@ class DataManager:
         }
 
     @staticmethod
-    def return_hot_store() -> xr.Dataset | None:
-        """Returns an xarray Dataset view over the active Parquet Lakehouse retention window."""
-        cat = DataCatalog(DataManager.data_path)
-        if not cat.has_parquet_data():
-            return None
-        days = cat.available_days()
-        if not days:
-            return None
-        cutoff = (datetime.now().date() - timedelta(days=DataManager.hot_data_retention_days)).strftime('%Y-%m-%d')
-        kept = [d for d in days if d >= cutoff] or days[-30:]
-        return cat.to_legacy_xarray(start=kept[0], end=kept[-1])
-
-    @staticmethod
-    def return_cold_store(month: int, year: int) -> xr.Dataset | None:
-        month_int = int(month)
-        year_int = int(year)
-        cat = DataCatalog(DataManager.data_path)
-        ym = f"{year_int:04d}-{month_int:02d}"
-        _, last_dom = calendar.monthrange(year_int, month_int)
-        p = ps.get_paths(DataManager.data_path)
-        if (p['months'] / ym).exists():
-            return cat.to_legacy_xarray(start=f"{ym}-01", end=f"{ym}-{last_dom:02d}")
-        return None
-
-    @staticmethod
     def save_corporate_actions_for_day(day):
         """
         Fetches corporate actions (Polygon/Massive primary + windowed Alpaca + Schwab fallback)
@@ -642,12 +576,12 @@ class DataManager:
     @staticmethod
     def backfill_new_symbols_daily_history(symbols: list[str], years: int = 20):
         """
-        Backfills 20-year actual-price daily OHLCV into history_1d/bars_1d.parquet for newly added u00 symbols.
+        Backfills 20-year actual-price daily OHLCV into historic_daily/bars_1d.parquet for newly added u00 symbols.
         """
         if not symbols:
             return 0
         p = ps.get_paths(DataManager.data_path)
-        bars_path = p['history_1d'] / 'bars_1d.parquet'
+        bars_path = p['historic_daily'] / 'bars_1d.parquet'
         if not bars_path.exists():
             return 0
 
@@ -657,7 +591,7 @@ class DataManager:
         if not missing_syms:
             return 0
 
-        ca_all = p['history_1d'] / 'corporate_actions_all.parquet'
+        ca_all = p['historic_daily'] / 'corporate_actions_all.parquet'
         ca_df = pl.read_parquet(ca_all) if ca_all.exists() else pl.DataFrame()
 
         client = create_client_schwab()
@@ -767,20 +701,6 @@ class DataManager:
         except Exception:
             syms = None
         return ps.save_corporate_actions_range(start_day, end_day, data_path=DataManager.data_path, symbols=syms)
-
-    @staticmethod
-    def emergency_hot_restore():
-        """
-        Parquet Lakehouse stores all months in data/months/YYYY-MM/ directly without a separate
-        volatile hot copy; verifies and refreshes monthly compaction & SHA256SUMS manifests.
-        """
-        p = ps.get_paths(DataManager.data_path)
-        if not p['months'].exists():
-            return
-        for m_dir in sorted(p['months'].iterdir()):
-            if m_dir.is_dir() and len(m_dir.name) == 7 and '-' in m_dir.name:
-                yr, mo = int(m_dir.name[:4]), int(m_dir.name[5:7])
-                ps.compact_month(yr, mo, data_path=DataManager.data_path, overwrite_existing=True)
 
     @staticmethod
     def gen_test_db(num_days: int, num_idents: int, start_date: str, num_full_nan_idents: int, random_day_skips: bool = True):
