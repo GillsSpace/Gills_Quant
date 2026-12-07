@@ -51,11 +51,11 @@
                 </div>
             </div>
 
-            <!-- CARD 2: HOT DATABASE HEALTH -->
+            <!-- CARD 2: LAKEHOUSE HEALTH -->
             <div class="quant-box border-emerald">
                 <div class="quant-head">
-                    <div class="quant-title">HOT DB HEALTH</div>
-                    <div class="quant-tag">ZARR STORE</div>
+                    <div class="quant-title">LAKEHOUSE HEALTH</div>
+                    <div class="quant-tag">PARQUET STORE</div>
                 </div>
                 <div class="quant-sub">High-frequency timeseries cache and disk utilization</div>
                 <div class="quant-body">
@@ -150,6 +150,27 @@
                     </div>
                 </div>
             </div>
+
+            <!-- CARD 4: DYNAMIC SCHEDULED TASKS (AUTO-POPULATED FROM STATUS.JSON) -->
+            {% if stats and stats.status_json and stats.status_json.get('cron_status') %}
+            <div class="quant-box border-emerald">
+                <div class="quant-head">
+                    <div class="quant-title">SCHEDULED PIPELINE</div>
+                    <div class="quant-tag">LIVE STATUS</div>
+                </div>
+                <div class="quant-sub">Automatically reflects every daily/background task registered in <code>gill_01_master.py</code></div>
+                <div class="quant-body">
+                    <div class="quant-data-list">
+                        {% for job_key, job_state in stats.status_json.get('cron_status', {}).items() %}
+                        <div class="quant-data-row">
+                            <span class="quant-data-label">{{ job_key }}</span>
+                            <span class="quant-data-val {% if job_state == 'Completed' %}green{% elif 'Failed' in job_state %}red{% else %}gold{% endif %}">{{ job_state }}</span>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+            {% endif %}
             
         </div>
     </div>

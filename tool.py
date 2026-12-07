@@ -105,8 +105,9 @@ if __name__ == "__main__":
                 overwrite = input("Overwrite existing cold stores? Generally should not be done as hot db will contian incomplete months. (y/N) ").strip().lower()
                 overwrite = True if overwrite in ['y','yes'] else False
                 dm = DM()
-                zarr_store = DM.return_hot_store()
-                months = pl.Series('day', zarr_store.day.values).str.slice(0, 7).unique().to_list()
+                from logic.DataCatalog import DataCatalog
+                days_all = DataCatalog(DM.data_path).available_days()
+                months = sorted({d[:7] for d in days_all})
                 for month in months:
                     print(f"    Archiving month: {month}")
                     year, month = month.split("-")

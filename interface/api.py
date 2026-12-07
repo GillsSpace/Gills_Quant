@@ -1,127 +1,109 @@
-from flask import Blueprint, request
-import numpy as np
-import pandas as pd
+from flask import Blueprint, jsonify, request
+import polars as pl
 
 from logic.DataManager import DataManager
+from logic.DataCatalog import DataCatalog
+from logic.lib_clients import (
+    get_schwab_auth_url,
+    get_schwab_token_status,
+    install_tokens_db,
+    refresh_schwab_tokens,
+)
 
 bp = Blueprint('api', __name__, url_prefix='/api')
+
 
 @bp.route('/get-last-pull', methods=['GET'])
 def get_last_pull():
     try:
-        ds = DataManager.return_hot_store()
-        if ds is None:
-            return {"status": "error", "message": "Database not found"}, 404
-
-        # Highly optimized backward search:
-        # Instead of scanning the entire database across all history (slow I/O),
-        # we check the latest days one by one, load that single day's data block,
-        # and search backwards in memory for the most recent valid timestamp.
-        found = False
-        df = None
-        
-        for day in reversed(ds.day.values):
-            # Load the day block (shape: time x ident x qVar)
-            day_data = ds['5m'].sel(day=day).values
-            if not np.all(np.isnan(day_data)):
-                # Search backwards in memory through the time dimension of this day
-                for t_idx in range(day_data.shape[0] - 1, -1, -1):
-                    if not np.all(np.isnan(day_data[t_idx])):
-                        # Build DataFrame directly from memory
-                        df = pd.DataFrame(
-                            day_data[t_idx],
-                            index=ds.ident.values,
-                            columns=ds.qVar.values
-                        ).dropna(how='all')
-                        found = True
-                        break
-            if found:
-                break
-
-        if not found or df is None:
-            return {"status": "error", "message": "No data found in database"}, 404
-            
-        # Return as JSON
-        return df.to_json(orient='split')
+        cat = DataCatalog(DataManager.data_path)
+        snap = cat.latest_snapshot()
+        if snap is None or snap.is_empty():
+            return {"status": "error", "message": "No data found in Lakehouse"}, 404
+        drop_cols = [c for c in ('day', 'time', 'ts', 'is_backfilled') if c in snap.columns]
+        pdf = snap.drop(drop_cols).to_pandas().set_index('ident').dropna(how='all')
+        return pdf.to_json(orient='split')
     except Exception as e:
         return {"status": "error", "message": str(e)}, 500
+
 
 @bp.route('/get-filtered-data', methods=['GET', 'POST'])
 def get_filtered_data():
     try:
-        ds = DataManager.return_hot_store()
-        if ds is None:
-            return {"status": "error", "message": "Database not found"}, 404
+        cat = DataCatalog(DataManager.data_path)
+        params = (request.get_json(silent=True) or {}) if request.method == 'POST' else request.args
 
-        # Parse request body (POST) or query params (GET)
-        if request.method == 'POST':
-            params = request.get_json(silent=True) or {}
-        else:
-            params = request.args
-
-        # Helper to extract comma-separated string or list as list of strings
-        def parse_param(keys):
+        def _parse(keys):
             for k in keys:
                 val = params.get(k)
                 if val is not None:
                     if isinstance(val, list):
                         return val
                     if isinstance(val, str):
-                        return [v.strip() for v in val.split(',')]
+                        return [v.strip() for v in val.split(',') if v.strip()]
                     return [str(val)]
             return None
 
-        days = parse_param(['day', 'days'])
-        times = parse_param(['time', 'times'])
-        idents = parse_param(['ident', 'idents', 'symbol', 'symbols', 'ticker', 'tickers'])
-        qvars = parse_param(['var', 'vars', 'variable', 'variables', 'qVar', 'qVars'])
+        days = _parse(['day', 'days'])
+        times = _parse(['time', 'times'])
+        idents = _parse(['ident', 'idents', 'symbol', 'symbols', 'ticker', 'tickers'])
+        qvars = _parse(['var', 'vars', 'variable', 'variables', 'qVar', 'qVars'])
+        start_d = min(days) if days else None
+        end_d = max(days) if days else None
 
-        # Build selection dict
-        selectors = {}
-        
-        if days:
-            valid_days = [d for d in days if d in ds.day.values]
-            if not valid_days:
-                return {"status": "error", "message": f"Requested days {days} not found in database"}, 400
-            selectors['day'] = valid_days
-            
-        if times:
-            valid_times = [t for t in times if t in ds.time.values]
-            if not valid_times:
-                return {"status": "error", "message": f"Requested times {times} not found in database"}, 400
-            selectors['time'] = valid_times
-            
-        if idents:
-            valid_idents = [i for i in idents if i in ds.ident.values]
-            if not valid_idents:
-                return {"status": "error", "message": f"Requested symbols {idents} not found in database"}, 400
-            selectors['ident'] = valid_idents
-            
-        if qvars:
-            valid_qvars = [v for v in qvars if v in ds.qVar.values]
-            if not valid_qvars:
-                return {"status": "error", "message": f"Requested variables {qvars} not found in database"}, 400
-            selectors['qVar'] = valid_qvars
-
-        # Optimize selectors to use scalar selection when lists have size 1
-        # This drops the dimension to keep the output clean (e.g. 2D instead of 4D)
-        for dim in list(selectors.keys()):
-            if len(selectors[dim]) == 1:
-                selectors[dim] = selectors[dim][0]
-
-        # Slice the dataset
-        da_slice = ds['5m'].sel(**selectors)
-
-        # Convert to DataFrame
-        # If flat 2D (ident x qVar), keep index/columns flat.
-        # Otherwise, return a tidy long-format DataFrame with reset index.
-        if len(da_slice.dims) == 2 and 'ident' in da_slice.dims and 'qVar' in da_slice.dims:
-            df = da_slice.to_pandas().dropna(how='all')
-        else:
-            df = da_slice.to_dataframe().dropna(subset=['5m']).reset_index()
-            df = df.rename(columns={'5m': 'value'})
-
-        return df.to_json(orient='split')
-
+        q_df = cat.quotes(vars=qvars, ident=idents, start=start_d, end=end_d)
+        if days and not q_df.is_empty():
+            q_df = q_df.filter(pl.col('day').dt.to_string('%Y-%m-%d').is_in(days))
+        if times and not q_df.is_empty():
+            q_df = q_df.filter(pl.col('time').is_in(times))
+        if q_df.is_empty():
+            return {"status": "error", "message": "Requested slice not found in Lakehouse"}, 400
+        if days and len(days) == 1 and times and len(times) == 1:
+            drop_c = [c for c in ('day', 'time', 'ts', 'is_backfilled') if c in q_df.columns]
+            pdf = q_df.drop(drop_c).to_pandas().set_index('ident').dropna(how='all')
+            return pdf.to_json(orient='split')
+        return q_df.to_pandas().to_json(orient='split')
     except Exception as e:
         return {"status": "error", "message": str(e)}, 500
+
+
+# ============================================================================
+# SCHWAB TOKEN MANAGEMENT API (Laptop /settings UI & Script Sync)
+# ============================================================================
+
+@bp.route('/token/status', methods=['GET'])
+def api_token_status():
+    return jsonify(get_schwab_token_status())
+
+
+@bp.route('/token/auth-url', methods=['GET'])
+def api_token_auth_url():
+    callback = request.args.get('callback_url', 'https://127.0.0.1')
+    try:
+        return jsonify(get_schwab_auth_url(callback))
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@bp.route('/token/refresh', methods=['POST'])
+def api_token_refresh():
+    body = request.get_json(silent=True) or {}
+    redirect_url = body.get('redirect_url')
+    try:
+        res = refresh_schwab_tokens(redirect_url_or_code=redirect_url)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+
+
+@bp.route('/token/upload', methods=['POST'])
+def api_token_upload():
+    uploaded = request.files.get('file')
+    if uploaded is None:
+        return jsonify({"status": "error", "message": "Missing 'file' upload"}), 400
+    try:
+        raw_bytes = uploaded.read()
+        res = install_tokens_db(raw_bytes)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 400

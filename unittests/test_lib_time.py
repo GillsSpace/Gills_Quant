@@ -13,7 +13,11 @@ from logic.lib_time import (
     return_datetime_shift,
     return_time_str_range,
     return_day_str_range,
-    return_time_str_shift
+    return_time_str_shift,
+    is_nyse_trading_day,
+    get_nyse_close_time,
+    is_nyse_rth,
+    ET_TZ,
 )
 
 class TestLibTime(unittest.TestCase):
@@ -52,6 +56,19 @@ class TestLibTime(unittest.TestCase):
 
         shifted_n = return_time_str_shift("09:30", n=2)
         self.assertEqual(shifted_n, "09:40")
+
+    def test_nyse_holidays_and_early_closes(self):
+        """Verify XNYS holiday detection (Thanksgiving) and 13:00 ET half-day early close (Black Friday)."""
+        # Thanksgiving Thursday 2026-11-26 -> Closed
+        self.assertFalse(is_nyse_trading_day("2026-11-26"))
+        # Black Friday 2026-11-27 -> Open, early close at 13:00 ET
+        self.assertTrue(is_nyse_trading_day("2026-11-27"))
+        self.assertEqual(get_nyse_close_time("2026-11-27"), "13:00")
+        self.assertTrue(is_nyse_rth(datetime(2026, 11, 27, 12, 30, tzinfo=ET_TZ)))
+        self.assertFalse(is_nyse_rth(datetime(2026, 11, 27, 13, 30, tzinfo=ET_TZ)))
+        # Regular weekday (Monday 2026-12-07) -> 16:00 ET close
+        self.assertTrue(is_nyse_trading_day("2026-12-07"))
+        self.assertEqual(get_nyse_close_time("2026-12-07"), "16:00")
 
 
 if __name__ == "__main__":

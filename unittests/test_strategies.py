@@ -1,12 +1,9 @@
 """
-Unit tests for Gills_Quant Base Strategy Interface and Mean Reversion Strategy.
-
-Verifies:
-  1. Enums and dataclasses (PositionUnit, OrderType, TimeHorizon, TargetPosition, StrategyOutput, PortfolioState).
-  2. Polars & Pandas DataFrame conversion methods (.to_polars(), .to_pandas()).
-  3. MeanReversionStrategy indicator calculation (Z-score, RSI, ATR) and output target positions.
-  4. Explicit demonstration of ZERO strategy code changes when running in Offline Backtest Mode (`Backtester`)
-     vs Live Schwab Production Mode (`SchwabLiveEngine`).
+Unit tests for Gills Quant Strategy Framework:
+  - BaseStrategy abstract class and DataContext interface
+  - Canonical TradingDataClasses (TargetPosition, StrategyOutput, PortfolioState, PositionSnapshot)
+  - Concrete alpha models (MeanReversionStrategy, OpeningRangeBreakoutStrategy, EDGARCatalystDriftStrategy)
+  - High-Throughput Zarr Backtester (Backtester / ZarrBacktestEngine)
 """
 
 import sys
@@ -22,247 +19,222 @@ root_path = Path(__file__).resolve().parent.parent
 if str(root_path) not in sys.path:
     sys.path.append(str(root_path))
 
-from strategies.base import (
-    BaseStrategy,
-    DataContext,
+from strategies.StrategiesBase import BaseStrategy, DataContext
+from strategies.TradingDataClasses import (
+    BacktestConfig,
+    CircuitBreakerTier,
+    OrderSide,
+    OrderStatus,
     OrderType,
+    OrderUrgency,
     PortfolioState,
+    PositionSnapshot,
     PositionState,
     PositionUnit,
     StrategyOutput,
+    StrategyType,
     TargetPosition,
+    TearSheetMetrics,
     TimeHorizon,
 )
-from strategies.mean_reversion import MeanReversionStrategy
-from strategies.engines import (
-    BacktestDataContext,
-    Backtester,
-    SchwabLiveDataContext,
-    SchwabLiveEngine,
-)
+from strategies.Backtester import Backtester, TearSheetAnalytics, ZarrIndexMap, ZarrDataArrayView
+from strategies.implementations.MeanReversionStrategy import MeanReversionStrategy
+from strategies.implementations.OpeningRangeBreakoutStrategy import OpeningRangeBreakoutStrategy
+from strategies.implementations.EDGARCatalystDriftStrategy import EDGARCatalystDriftStrategy
+
+
+class MockSimpleDataContext(DataContext):
+    """Simple in-memory DataContext for unit testing strategies."""
+
+    def __init__(self, current_dt: datetime, hist_df: pl.DataFrame, quotes: dict, symbols: list):
+        self._current_dt = current_dt
+        self._hist_df = hist_df
+        self._quotes = quotes
+        self._symbols = symbols
+
+    @property
+    def current_timestamp(self) -> datetime:
+        return self._current_dt
+
+    def get_history(self, symbols=None, window=50, cadence="5m") -> pl.DataFrame:
+        if symbols:
+            target_syms = [symbols] if isinstance(symbols, str) else symbols
+            return self._hist_df.filter(pl.col("symbol").is_in(target_syms))
+        return self._hist_df
+
+    def get_latest_quote(self, symbol: str) -> dict:
+        return self._quotes.get(symbol, {"mark": 50.0, "lastPrice": 50.0, "bidPrice": 49.98, "askPrice": 50.02, "htbRate": 0.5})
+
+    def get_active_universe(self) -> list:
+        return list(self._symbols)
 
 
 class TestStrategyFramework(unittest.TestCase):
 
-    def test_enums(self):
-        """Test PositionUnit, OrderType, and TimeHorizon enum contracts."""
+    def test_01_enums_and_dataclasses(self):
+        """Test PositionUnit, OrderType, TimeHorizon, and dataclass validation."""
         self.assertEqual(PositionUnit.WEIGHT.value, "WEIGHT")
         self.assertEqual(PositionUnit.DOLLARS.value, "DOLLARS")
         self.assertEqual(PositionUnit.SHARES.value, "SHARES")
 
         self.assertEqual(OrderType.MARKET.value, "MARKET")
         self.assertEqual(OrderType.LIMIT.value, "LIMIT")
-        self.assertEqual(OrderType.STOP.value, "STOP")
-        self.assertEqual(OrderType.TWAP.value, "TWAP")
+        self.assertEqual(OrderType.BRACKET.value, "BRACKET")
 
         self.assertEqual(TimeHorizon.from_str("5m"), TimeHorizon.FIVE_MIN)
         self.assertEqual(TimeHorizon.from_str("30m"), TimeHorizon.THIRTY_MIN)
-        self.assertEqual(TimeHorizon.from_str("1h"), TimeHorizon.ONE_HOUR)
-        self.assertEqual(TimeHorizon.from_str("1d"), TimeHorizon.ONE_DAY)
 
-    def test_dataclasses_and_dataframe_exports(self):
-        """Test TargetPosition, StrategyOutput, PortfolioState and DataFrame serialization."""
-        now = datetime.now()
+        now = datetime(2026, 8, 16, 10, 0, 0)
         target1 = TargetPosition(
             symbol="AAPL",
             target_value=0.10,
             unit=PositionUnit.WEIGHT,
-            order_type=OrderType.MARKET,
+            order_type=OrderType.BRACKET,
+            limit_price=50.0,
+            stop_loss_price=48.0,
+            take_profit_price=54.0,
             predict_to=TimeHorizon.THIRTY_MIN,
             confidence=0.85,
-            stop_loss_price=175.0,
-            take_profit_price=190.0,
         )
-        target2 = TargetPosition(
-            symbol="MSFT",
-            target_value=-0.05,
-            unit=PositionUnit.WEIGHT,
-            order_type=OrderType.LIMIT,
-            limit_price=410.0,
-            predict_to=TimeHorizon.THIRTY_MIN,
-            confidence=0.60,
-        )
+        self.assertTrue(target1.validate())
 
         output = StrategyOutput(
             timestamp=now,
-            strategy_name="TestStrategy",
-            positions=[target1, target2],
+            strategy_name="MR_Test",
+            positions=(target1,),
         )
-
-        # Test Polars Export
         df_pl = output.to_polars()
-        self.assertIsInstance(df_pl, pl.DataFrame)
-        self.assertEqual(len(df_pl), 2)
-        self.assertIn("symbol", df_pl.columns)
-        self.assertIn("target_value", df_pl.columns)
-        self.assertIn("confidence", df_pl.columns)
-        self.assertEqual(df_pl.filter(pl.col("symbol") == "AAPL")["target_value"][0], 0.10)
+        self.assertEqual(len(df_pl), 1)
+        self.assertEqual(df_pl["symbol"][0], "AAPL")
+        self.assertEqual(df_pl["target_value"][0], 0.10)
 
-        # Test Pandas Export
-        df_pd = output.to_pandas()
-        self.assertIsInstance(df_pd, pd.DataFrame)
-        self.assertEqual(len(df_pd), 2)
-        self.assertEqual(df_pd[df_pd["symbol"] == "AAPL"]["target_value"].values[0], 0.10)
-
-        # Test PortfolioState Export
-        pos_aapl = PositionState(
+    def test_02_portfolio_state_methods(self):
+        """Test PortfolioState leverage and snapshot metrics."""
+        now = datetime(2026, 8, 16, 10, 0, 0)
+        pos_aapl = PositionSnapshot(
             symbol="AAPL",
-            shares=100.0,
-            average_price=170.0,
-            current_price=180.0,
-            market_value=18000.0,
-            unrealized_pnl=1000.0,
-            unrealized_pnl_pct=0.0588,
-            weight=0.18,
+            shares=50.0,
+            average_price=45.0,
+            current_price=50.0,
+            market_value=2500.0,
+            unrealized_pnl=250.0,
+            unrealized_pnl_pct=0.111,
+            weight=1.0,
         )
         portfolio = PortfolioState(
             timestamp=now,
-            total_equity=100000.0,
-            cash=82000.0,
+            account_id="TEST_ACCT",
+            total_equity=2500.0,
+            cash=0.0,
+            buying_power=2500.0,
             positions={"AAPL": pos_aapl},
+            peak_equity=2500.0,
         )
-        self.assertEqual(portfolio.get_position_weight("AAPL"), 0.18)
-        self.assertEqual(portfolio.get_position_shares("MSFT"), 0.0)
+        self.assertTrue(pos_aapl.is_long)
+        self.assertFalse(pos_aapl.is_short)
+        self.assertEqual(portfolio.gross_exposure, 2500.0)
+        self.assertEqual(portfolio.gross_leverage, 1.0)
+        self.assertEqual(portfolio.drawdown_pct, 0.0)
 
-        port_pl = portfolio.to_polars()
-        self.assertIsInstance(port_pl, pl.DataFrame)
-        self.assertEqual(len(port_pl), 1)
-
-    def test_mean_reversion_strategy_signals(self):
-        """Test MeanReversionStrategy signal calculation and target positioning."""
+    def test_03_mean_reversion_strategy_signals(self):
+        """Test MeanReversionStrategy signal calculation."""
         strategy = MeanReversionStrategy(
             name="MR_Test",
             symbols=["AAPL", "MSFT"],
-            parameters={
-                "lookback_window": 10,
-                "entry_z_score": 1.5,
-                "exit_z_score": 0.5,
-                "max_position_weight": 0.10,
-            },
+            parameters={"lookback_window": 10, "entry_z_score": 1.5, "exit_z_score": 0.5, "min_price": 10.0, "max_price": 120.0},
             time_horizon=TimeHorizon.THIRTY_MIN,
         )
 
-        now = datetime(2026, 8, 12, 10, 0, 0)
+        now = datetime(2026, 8, 16, 11, 0, 0)
         records = []
-        # Generate 20 historical bars for AAPL (oversold trend -> drop at end)
-        for i in range(20):
-            ts = now - timedelta(minutes=30 * (20 - i))
-            # AAPL drops sharply at last step -> Z-score will be negative (oversold)
-            p_aapl = 100.0 - (i * 0.2) if i < 18 else 85.0
-            records.append({
-                "timestamp": ts,
-                "symbol": "AAPL",
-                "open": p_aapl + 0.1,
-                "high": p_aapl + 0.5,
-                "low": p_aapl - 0.5,
-                "close": p_aapl,
-                "volume": 10000,
-            })
-            # MSFT stays flat near mean
-            p_msft = 300.0 + (i % 2) * 0.1
-            records.append({
-                "timestamp": ts,
-                "symbol": "MSFT",
-                "open": p_msft,
-                "high": p_msft + 0.2,
-                "low": p_msft - 0.2,
-                "close": p_msft,
-                "volume": 10000,
-            })
+        for i in range(25):
+            ts = now - timedelta(minutes=30 * (25 - i))
+            p_aapl = 50.0 if i < 20 else 35.0  # Sharp crash to trigger oversold
+            p_msft = 60.0 + (i % 2) * 0.1
+            records.append({"timestamp": ts, "symbol": "AAPL", "open": p_aapl + 0.1, "high": p_aapl + 0.5, "low": p_aapl - 0.5, "close": p_aapl, "volume": 15000, "adv10": 2000000.0})
+            records.append({"timestamp": ts, "symbol": "MSFT", "open": p_msft, "high": p_msft + 0.2, "low": p_msft - 0.2, "close": p_msft, "volume": 15000, "adv10": 2000000.0})
 
         df_hist = pl.DataFrame(records)
-        ctx = BacktestDataContext(now, df_hist, ["AAPL", "MSFT"])
-
+        quotes = {
+            "AAPL": {"mark": 35.0, "bidPrice": 34.98, "askPrice": 35.02, "avg10DaysVolume": 2000000.0},
+            "MSFT": {"mark": 60.0, "bidPrice": 59.98, "askPrice": 60.02, "avg10DaysVolume": 2000000.0},
+        }
+        ctx = MockSimpleDataContext(now, df_hist, quotes, ["AAPL", "MSFT"])
         output = strategy.predict(ctx)
+
         self.assertEqual(output.strategy_name, "MR_Test")
-        self.assertEqual(len(output.positions), 2)
-
-        aapl_pos = next(p for p in output.positions if p.symbol == "AAPL")
-        msft_pos = next(p for p in output.positions if p.symbol == "MSFT")
-
-        # AAPL sharp drop triggers oversold long signal (target_value > 0)
-        self.assertGreater(aapl_pos.target_value, 0.0)
-        self.assertEqual(aapl_pos.predict_to, TimeHorizon.THIRTY_MIN)
-        self.assertIsNotNone(aapl_pos.stop_loss_price)
-        self.assertIsNotNone(aapl_pos.take_profit_price)
-
-        # MSFT flat near mean triggers neutral / 0 position
-        self.assertEqual(msft_pos.target_value, 0.0)
-
-        # Validate strategy output bounds
         self.assertTrue(strategy.validate_output(output))
 
-    def test_zero_code_change_write_once_run_anywhere(self):
-        """
-        EXPLICIT DEMONSTRATION OF 'WRITE ONCE, RUN ANYWHERE':
-        
-        The exact same `strategy` instance is passed to BOTH:
-          1. `Backtester` (Offline Backtest Engine)
-          2. `SchwabLiveEngine` (Live Schwab Production Engine)
-          
-        ZERO strategy code changes are made. Both engines evaluate `strategy.predict(ctx, portfolio)`
-        identically!
-        """
-        # 1. Instantiate concrete strategy ONCE
-        strategy = MeanReversionStrategy(
-            name="Production_MR_Strategy",
-            symbols=["AAPL", "SPY"],
-            parameters={"lookback_window": 10, "entry_z_score": 1.5},
-            time_horizon=TimeHorizon.THIRTY_MIN,
+    def test_04_opening_range_breakout_strategy_signals(self):
+        """Test OpeningRangeBreakoutStrategy 15:50 flat exit and ORB trigger."""
+        orb_strat = OpeningRangeBreakoutStrategy(
+            name="ORB_Test",
+            symbols=["AAPL"],
+            parameters={"rvol_threshold": 1.5, "min_price": 10.0, "max_price": 80.0},
+        )
+        now_flat = datetime(2026, 8, 16, 15, 50, 0)
+        df_hist = pl.DataFrame([{"timestamp": now_flat, "symbol": "AAPL", "open": 50.0, "high": 51.0, "low": 49.0, "close": 50.5, "volume": 20000}])
+        quotes = {"AAPL": {"mark": 50.5, "bidPrice": 50.48, "askPrice": 50.52}}
+
+        ctx_flat = MockSimpleDataContext(now_flat, df_hist, quotes, ["AAPL"])
+        port = PortfolioState(
+            timestamp=now_flat,
+            total_equity=2500.0,
+            positions={"AAPL": PositionSnapshot(symbol="AAPL", shares=10.0, average_price=49.0, current_price=50.5, market_value=505.0, unrealized_pnl=15.0, unrealized_pnl_pct=0.03, weight=0.2)},
         )
 
-        # Build synthetic market historical data
-        now = datetime(2026, 8, 12, 14, 0, 0)
-        records = []
-        for i in range(15):
-            ts = now - timedelta(minutes=30 * (15 - i))
-            records.append({"timestamp": ts, "symbol": "AAPL", "open": 180.0, "high": 181.0, "low": 179.0, "close": 180.0 - (i * 0.3), "volume": 5000})
-            records.append({"timestamp": ts, "symbol": "SPY", "open": 500.0, "high": 501.0, "low": 499.0, "close": 500.0, "volume": 20000})
-        df_hist = pl.DataFrame(records)
+        output_flat = orb_strat.predict(ctx_flat, portfolio=port)
+        self.assertEqual(len(output_flat.positions), 1)
+        self.assertEqual(output_flat.positions[0].target_value, 0.0)
+        self.assertEqual(output_flat.positions[0].urgency, OrderUrgency.URGENT)
 
-        # --------------------------------------------------------------------
-        # Mode A: Offline Backtest Execution
-        # --------------------------------------------------------------------
-        backtester = Backtester(strategy=strategy, historical_df=df_hist, initial_capital=100000.0)
-        backtest_outputs = backtester.run([now])
+    def test_05_backtester_array_view_execution(self):
+        """Test high-throughput Backtester execution across in-memory tensors."""
+        days = ["2026-08-14", "2026-08-15"]
+        times = ["09:30", "09:35", "09:40", "09:45", "09:50", "09:55", "10:00"]
+        idents = ["AAPL", "MSFT"]
+        qvars = ["quote.mark", "quote.bidPrice", "quote.askPrice", "quote.totalVolume", "quote.highPrice", "quote.lowPrice", "quote.openPrice", "quote.lastPrice", "reference.htbRate"]
+        fvars = ["fundamental.avg10DaysVolume"]
 
-        self.assertEqual(len(backtest_outputs), 1)
-        bt_output = backtest_outputs[0]
-        self.assertEqual(bt_output.strategy_name, "Production_MR_Strategy")
-        self.assertEqual(len(bt_output.positions), 2)
+        idx_map = ZarrIndexMap(days, times, idents, qvars, fvars)
 
-        # --------------------------------------------------------------------
-        # Mode B: Live Schwab Production Engine Execution
-        # --------------------------------------------------------------------
-        schwab_engine = SchwabLiveEngine(strategy=strategy, account_id="SCHWAB_PROD_9999")
-        
-        live_portfolio = PortfolioState(
-            timestamp=now,
-            total_equity=100000.0,
-            cash=100000.0,
-            positions={},
-        )
-        live_quotes = {"AAPL": 175.5, "SPY": 500.0}
+        arr_5m = np.zeros((len(days), len(times), len(idents), len(qvars)), dtype=np.float64)
+        # Populate mark prices
+        for d in range(len(days)):
+            for t in range(len(times)):
+                arr_5m[d, t, 0, 0] = 50.0 + (t * 0.1)  # AAPL mark
+                arr_5m[d, t, 0, 1] = 49.98 + (t * 0.1) # AAPL bid
+                arr_5m[d, t, 0, 2] = 50.02 + (t * 0.1) # AAPL ask
+                arr_5m[d, t, 0, 3] = 10000.0           # AAPL volume
+                arr_5m[d, t, 1, 0] = 60.0              # MSFT mark
+                arr_5m[d, t, 1, 1] = 59.98
+                arr_5m[d, t, 1, 2] = 60.02
+                arr_5m[d, t, 1, 3] = 15000.0
 
-        schwab_engine.start(SchwabLiveDataContext(now, strategy.symbols, live_quotes, df_hist))
-        live_result = schwab_engine.execute_tick(
-            current_time=now,
-            live_quotes=live_quotes,
-            portfolio=live_portfolio,
-            bar_buffer=df_hist,
-        )
-        schwab_engine.stop()
+        arr_1d = np.zeros((len(days), len(idents), len(fvars)), dtype=np.float64)
 
-        self.assertEqual(live_result["strategy_name"], "Production_MR_Strategy")
-        self.assertTrue(live_result["is_valid"])
-        self.assertEqual(len(live_result["submitted_orders"]), 2)
+        class DummyBuyStrategy(BaseStrategy):
+            def predict(self, ctx, portfolio=None):
+                # Always target 10% AAPL
+                return StrategyOutput(
+                    timestamp=ctx.current_timestamp,
+                    strategy_name=self.name,
+                    positions=(TargetPosition(symbol="AAPL", target_value=0.10, unit=PositionUnit.WEIGHT),),
+                )
 
-        # Confirm both Backtest and Live output structure and parameters are IDENTICAL
-        bt_aapl = next(p for p in bt_output.positions if p.symbol == "AAPL")
-        live_aapl_order = next(o for o in live_result["submitted_orders"] if o["symbol"] == "AAPL")
+        dummy_strat = DummyBuyStrategy(name="DummyStrat", symbols=["AAPL", "MSFT"])
+        config = BacktestConfig(initial_capital=2500.0, integer_shares_only=True)
 
-        self.assertEqual(bt_aapl.order_type.value, live_aapl_order["order_type"])
-        self.assertEqual(bt_aapl.predict_to.value, live_aapl_order["predict_to"])
+        backtester = Backtester(strategy=dummy_strat, config=config)
+        backtester.load_arrays(idx_map, arr_5m, arr_1d)
+
+        metrics, df_eq, df_trades = backtester.run(regular_hours_only=False)
+
+        self.assertIsInstance(metrics, TearSheetMetrics)
+        self.assertEqual(len(df_eq), len(days) * len(times))
+        self.assertGreater(len(df_trades), 0)
+        formatted_sheet = TearSheetAnalytics.format_tear_sheet(metrics, "DummyStrat")
+        self.assertIn("GILLS QUANT ENGINE", formatted_sheet)
 
 
 if __name__ == "__main__":

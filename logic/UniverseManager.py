@@ -16,9 +16,11 @@ from logic.lib_clients import *
 class UniverseManager:
     
     universe_folder_path = Path(__file__).resolve().parent.parent / 'universes'
+    data_months_path = Path(__file__).resolve().parent.parent / 'data' / 'months'
     log_base_path = Path(__file__).resolve().parent.parent / 'logs'
 
     long_file_vars = ['name','type','sector','exchange','industry','close','average_volume_30d_calc','market_cap_basic']
+    default_exchanges = ['AMEX', 'NASDAQ', 'NYSE']
 
     universe_excluded_idents = [
         'MTEST',  # Official CTA/AMEX synthetic exchange test ticker
@@ -60,6 +62,99 @@ class UniverseManager:
         return df
 
     @staticmethod
+    def _run_scanner_query(conditions: list) -> pd.DataFrame:
+        """
+        Executes a TradingView scanner query. If total matching symbols exceed the 10,000-row
+        API limit, automatically shards across default_exchanges so zero symbols are truncated.
+        """
+        query = (
+            Query()
+            .select(*UniverseManager.long_file_vars)
+            .where(*conditions)
+            .limit(10_000)
+        )
+        total_count, raw_df = query.get_scanner_data()
+        raw_df = pd.DataFrame(raw_df)
+        try:
+            needs_sharding = int(total_count or 0) > len(raw_df) and len(raw_df) >= 10_000
+        except (TypeError, ValueError):
+            needs_sharding = False
+
+        if not needs_sharding:
+            return raw_df
+
+        sharded_frames = []
+        for exch in UniverseManager.default_exchanges:
+            exch_q = (
+                Query()
+                .select(*UniverseManager.long_file_vars)
+                .where(*conditions, Column('exchange') == exch)
+                .limit(10_000)
+            )
+            _, exch_df = exch_q.get_scanner_data()
+            exch_pd = pd.DataFrame(exch_df)
+            if not exch_pd.empty:
+                sharded_frames.append(exch_pd)
+        if sharded_frames:
+            return pd.concat(sharded_frames, ignore_index=True).drop_duplicates(subset=['name'], keep='first')
+        return raw_df
+
+    @staticmethod
+    def _save_universe_1d_snapshot(df: pl.DataFrame, universe_code: str, day_str: str | None = None):
+        """
+        Appends/upserts today's point-in-time universe snapshot into data/months/YYYY-MM/universe_1d.parquet
+        when saving the primary u00 universe (skipped during isolated unit tests pointing universe_folder_path to /tmp).
+        """
+        if universe_code != 'u00' or df.is_empty():
+            return
+        # Only write to live data_months_path when universe_folder_path is the real project universes dir
+        default_u_dir = Path(__file__).resolve().parent.parent / 'universes'
+        if UniverseManager.universe_folder_path.resolve() != default_u_dir.resolve():
+            return
+        try:
+            target_day = day_str or datetime.now().strftime('%Y-%m-%d')
+            ym = target_day[:7]
+            month_dir = UniverseManager.data_months_path / ym
+            month_dir.mkdir(parents=True, exist_ok=True)
+            out_path = month_dir / 'universe_1d.parquet'
+            tmp_path = month_dir / f'universe_1d.{os.getpid()}.tmp.parquet'
+
+            snap = df.with_columns([
+                pl.lit(target_day).str.to_date('%Y-%m-%d').alias('day'),
+                pl.col('name').cast(pl.Utf8).alias('ident'),
+                pl.col('ticker').cast(pl.Utf8).alias('ticker_tv') if 'ticker' in df.columns else pl.lit(None, dtype=pl.Utf8).alias('ticker_tv'),
+            ])
+            cols = ['day', 'ident', 'ticker_tv', 'type', 'exchange', 'sector', 'industry', 'close', 'average_volume_30d_calc', 'market_cap_basic']
+            for c in cols:
+                if c not in snap.columns:
+                    snap = snap.with_columns(pl.lit(None).alias(c))
+            snap = snap.select([
+                pl.col('day').cast(pl.Date),
+                pl.col('ident').cast(pl.Utf8),
+                pl.col('ticker_tv').cast(pl.Utf8),
+                pl.col('type').cast(pl.Utf8),
+                pl.col('exchange').cast(pl.Utf8),
+                pl.col('sector').cast(pl.Utf8),
+                pl.col('industry').cast(pl.Utf8),
+                pl.col('close').cast(pl.Float64, strict=False),
+                pl.col('average_volume_30d_calc').cast(pl.Float64, strict=False),
+                pl.col('market_cap_basic').cast(pl.Float64, strict=False),
+            ])
+
+            if out_path.exists():
+                existing = pl.read_parquet(out_path)
+                target_dt = datetime.strptime(target_day, '%Y-%m-%d').date()
+                existing = existing.filter(pl.col('day') != target_dt)
+                combined = pl.concat([existing, snap], how='diagonal_relaxed').sort(['day', 'ident'])
+            else:
+                combined = snap.sort(['day', 'ident'])
+
+            combined.write_parquet(tmp_path, compression='zstd', compression_level=3)
+            os.replace(tmp_path, out_path)
+        except Exception as e:
+            print(f"\tWarning: Failed saving universe_1d.parquet snapshot: {e}")
+
+    @staticmethod
     def gen_csv(universe_code: str):
         """
         Generates a CSV file for the given universe code based on its inclusion criteria. Logs any changes.
@@ -68,26 +163,22 @@ class UniverseManager:
             raise ValueError(f"Universe code {universe_code} not found in universe dictionary.")
 
         universe_criteria = UniverseManager.universe_dict[universe_code]["in"]
-        query = (
-            Query()
-            .select(*UniverseManager.long_file_vars)
-            .where(*universe_criteria)
-            .limit(10_000)
-        )
-        raw_df = query.get_scanner_data()[1]
+        raw_df = UniverseManager._run_scanner_query(universe_criteria)
         df: pl.DataFrame = pl.from_pandas(raw_df)
 
         # Transform Names:
         df = UniverseManager._clean_ticker_df(df)
 
         # Sort alphabetically by name:
-        df = df.sort('name')
+        if not df.is_empty() and 'name' in df.columns:
+            df = df.sort('name')
 
         # Save CSV:
         UniverseManager.universe_folder_path.mkdir(parents=True, exist_ok=True)
         UniverseManager.log_base_path.mkdir(parents=True, exist_ok=True)
         df.write_csv(UniverseManager.universe_folder_path / f"{universe_code}_long.csv")
         df.select('name').write_csv(UniverseManager.universe_folder_path / f"{universe_code}.csv")
+        UniverseManager._save_universe_1d_snapshot(df, universe_code)
 
         current_month = datetime.now().strftime('%m_%Y')
         log_dir = UniverseManager.log_base_path / f"universe_change__{current_month}.log"
@@ -122,14 +213,8 @@ class UniverseManager:
         in_conditions = UniverseManager.universe_dict[universe_code]['in']
         out_conditions = UniverseManager.universe_dict[universe_code]['out']
 
-        in_query = (
-            Query()
-            .select(*UniverseManager.long_file_vars)
-            .where(*in_conditions)
-            .limit(10_000)
-        )
-        in_result = in_query.get_scanner_data()
-        new_stocks_df = UniverseManager._clean_ticker_df(pl.from_pandas(pd.DataFrame(in_result[1])))
+        in_raw_df = UniverseManager._run_scanner_query(in_conditions)
+        new_stocks_df = UniverseManager._clean_ticker_df(pl.from_pandas(in_raw_df))
         
         existing_df = pl.DataFrame()
 
@@ -137,19 +222,14 @@ class UniverseManager:
             existing_df = pl.read_csv(long_csv_path, null_values=[])
             
             # Align existing_df to the current schema (long_file_vars)
+            keep_cols = (['ticker'] if 'ticker' in existing_df.columns else []) + UniverseManager.long_file_vars
             for col in UniverseManager.long_file_vars:
                 if col not in existing_df.columns:
                     existing_df = existing_df.with_columns(pl.lit(None).alias(col))
-            existing_df = existing_df.select(UniverseManager.long_file_vars)
+            existing_df = existing_df.select([c for c in keep_cols if c in existing_df.columns])
             
-            out_query = (
-                Query()
-                .select(*UniverseManager.long_file_vars)
-                .where(*out_conditions)
-                .limit(10_000)
-            )
-            out_result = out_query.get_scanner_data()
-            out_stocks_df = UniverseManager._clean_ticker_df(pl.from_pandas(pd.DataFrame(out_result[1])))
+            out_raw_df = UniverseManager._run_scanner_query(out_conditions)
+            out_stocks_df = UniverseManager._clean_ticker_df(pl.from_pandas(out_raw_df))
             
             if not out_stocks_df.is_empty() and not existing_df.is_empty():
                 existing_out_stocks = existing_df.filter(pl.col('name').is_in(out_stocks_df['name'].to_list()))
@@ -171,6 +251,7 @@ class UniverseManager:
         if not combined_df.is_empty():
             combined_df.write_csv(long_csv_path)
             combined_df.select('name').write_csv(short_csv_path)
+            UniverseManager._save_universe_1d_snapshot(combined_df, universe_code)
         else:
             pl.DataFrame(schema={col: pl.String for col in UniverseManager.long_file_vars}).write_csv(long_csv_path)
             pl.DataFrame(schema={'name': pl.String}).write_csv(short_csv_path)
@@ -228,7 +309,7 @@ class UniverseManager:
         return df['name'].to_list()
     
     @staticmethod
-    def return_universe_quotes_raw(universe_code: str) -> tuple[pl.DataFrame|None, list]:
+    def return_universe_quotes_raw(universe_code: str, fields: str | None = None) -> tuple[pl.DataFrame|None, list]:
         """
         Return the raw DataFrame of stock quotes for a universe.
 
@@ -236,12 +317,9 @@ class UniverseManager:
         ----------
         universe_code : str
             Universe identifier. It will be coerced to a stripped string.
-
-        Returns
-        -------
-        tuple[Optional[pl.DataFrame], list[str]]
-            a tuple containing a DataFrame of stock quotes if successful, otherwise None,
-            and a list of error messages encountered during the process.
+        fields : str | None, optional
+            Optional comma-separated Schwab root fields (e.g. 'quote,reference,extended,regular'
+            to skip downloading static daily fundamentals on 5-minute ticks).
         """
         # Normalize and validate input early
         universe_code = str(universe_code).strip()
@@ -254,27 +332,54 @@ class UniverseManager:
             error_messages.append(f"Universe {universe_code} is empty.")
             return (None,error_messages)
 
-        client = create_client_schwab()
-        list_of_quotes = []
-        batch_size = 500
+        client = None
+        invalid_symbols_accum: list[str] = []
+        try:
+            client = create_client_schwab()
+            list_of_quotes = []
+            batch_size = 500
 
-        for i in range(0, len(tickers), batch_size):
-            batch = tickers[i:i + batch_size]
-            try:
-                quotes = client.quotes(batch)
-                quotes_dict = quotes.json()
+            for i in range(0, len(tickers), batch_size):
+                batch = tickers[i:i + batch_size]
+                try:
+                    quotes = client.quotes(batch, fields=fields) if fields is not None else client.quotes(batch)
+                    quotes_dict = quotes.json()
 
-                list_of_quotes.extend([
-                    {"ident":key, **value}
-                    for key, value in quotes_dict.items()
-                ])
+                    if isinstance(quotes_dict, dict) and 'errors' in quotes_dict:
+                        err_obj = quotes_dict.pop('errors', None)
+                        if isinstance(err_obj, dict):
+                            inv = err_obj.get('invalidSymbols') or err_obj.get('invalid_symbols') or []
+                            if isinstance(inv, list):
+                                invalid_symbols_accum.extend([str(s) for s in inv if s])
+                            elif inv:
+                                invalid_symbols_accum.append(str(inv))
 
-                if i + batch_size < len(tickers):
-                    tm.sleep(0.2)  # Rate limiting
+                    list_of_quotes.extend([
+                        {"ident":key, **value}
+                        for key, value in quotes_dict.items()
+                        if isinstance(value, dict)
+                    ])
 
-            except Exception as e:
-                error_messages.append(f"Error fetching quotes for batch {i//batch_size+1}: {str(e)}")
-                continue
+                    if i + batch_size < len(tickers):
+                        tm.sleep(0.2)  # Rate limiting
+
+                except Exception as e:
+                    error_messages.append(f"Error fetching quotes for batch {i//batch_size+1}: {str(e)}")
+                    # If initial 3 batches failed consecutively with no data retrieved, fail fast
+                    if not list_of_quotes and (i // batch_size) >= 2:
+                        error_messages.append("Aborting quote fetch early: consecutive batches failed with no quotes.")
+                        break
+                    continue
+        finally:
+            if client is not None and hasattr(client, 'tokens'):
+                try:
+                    client.tokens._close()
+                except Exception:
+                    pass
+
+        if invalid_symbols_accum:
+            for sym in sorted(set(invalid_symbols_accum)):
+                list_of_quotes.append({"ident": "errors", "invalid_symbols": sym})
 
         if not list_of_quotes:
             error_messages.append(f"No quotes retrieved for universe {universe_code}.")

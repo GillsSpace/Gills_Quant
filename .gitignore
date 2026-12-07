@@ -4,10 +4,12 @@ __pycache__*
 *.pyc
 .ipynb_checkpoints
 .venv
+.cache/
 
 # Directories
 logs/
 data/
+cache/
 secrets/
 .venv/
 universes/
@@ -17,6 +19,8 @@ node_modules/
 interface/cache/
 strategies/
 strats/
+docs/
 
 # Files
 status.json
+GEMINI.md

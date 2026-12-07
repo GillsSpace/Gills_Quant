@@ -9,8 +9,15 @@ from logic.lib_files import (
     update_cron_status,
     reset_daily_status,
     DEFAULT_CRON_STATUS,
-    setup_dir_structure
+    setup_dir_structure,
+    get_config,
+    run_daily,
+    wait_bg_jobs,
 )
+from logic.lib_notifications import send_ntfy_cooldown, clear_ntfy_cooldown
+from logic.lib_clients import validate_tokens_sqlite_file, install_tokens_db
+import sqlite3
+from unittest.mock import patch
 
 class TestLibFiles(unittest.TestCase):
 
@@ -138,6 +145,97 @@ class TestLibFiles(unittest.TestCase):
         self.assertEqual(res['cron_status']['daily_status_reset'], 'Scheduled')
         self.assertEqual(res['edgar_filings_symbols_today'], 0)
         self.assertFalse(res['fundamental_data_pulled_today'])
+
+    def test_secret_config_and_run_daily_catchup_and_retries(self):
+        """Test secrets/config.json loading and run_daily missed-job catch-up + retry logic."""
+        secrets_dir = self.test_path / "secrets"
+        secrets_dir.mkdir(parents=True, exist_ok=True)
+        (secrets_dir / "config.json").write_text(json.dumps({"portal_port": 5555, "ntfy_topic": "priv_topic"}))
+
+        cfg = get_config(base_path=self.test_path)
+        self.assertEqual(cfg["portal_port"], 5555)
+        self.assertEqual(cfg["ntfy_topic"], "priv_topic")
+
+        calls = {"count": 0}
+        def flaky_job():
+            calls["count"] += 1
+            if calls["count"] < 2:
+                raise RuntimeError("transient network hiccup")
+
+        # Before scheduled time -> does not run, registers 'Scheduled'
+        ran_early = run_daily("custom_alert_job", after="04:00", now_time_str="03:55", fn=flaky_job, background=False, base_path=self.test_path)
+        self.assertFalse(ran_early)
+        self.assertEqual(calls["count"], 0)
+
+        # Past scheduled time (08:15 catch-up!) -> retries once and marks Completed
+        ran_catchup = run_daily(
+            "custom_alert_job",
+            after="04:00",
+            now_time_str="08:15",
+            fn=flaky_job,
+            retries=2,
+            retry_delay_sec=0.01,
+            background=False,
+            base_path=self.test_path,
+        )
+        self.assertTrue(ran_catchup)
+        self.assertEqual(calls["count"], 2)
+        res = json.loads(self.status_file.read_text())
+        self.assertEqual(res["cron_status"]["custom_alert_job"], "Completed")
+
+        # Subsequent tick same day -> skipped because already Completed
+        ran_again = run_daily("custom_alert_job", after="04:00", now_time_str="08:20", fn=flaky_job, background=False, base_path=self.test_path)
+        self.assertFalse(ran_again)
+        self.assertEqual(calls["count"], 2)
+
+        # Midnight reset preserves dynamic custom_alert_job key and resets it to Scheduled
+        reset_daily_status(base_path=self.test_path)
+        res_after_reset = json.loads(self.status_file.read_text())
+        self.assertEqual(res_after_reset["cron_status"]["custom_alert_job"], "Scheduled")
+
+    @patch("logic.lib_notifications.send_ntfy_notification")
+    def test_ntfy_cooldown_and_recovery(self, mock_send):
+        """Test send_ntfy_cooldown suppresses duplicate alerts and clear_ntfy_cooldown sends recovery once."""
+        sent1 = send_ntfy_cooldown("schwab_token", "Expired", "Token down", hours=6.0, base_path=self.test_path)
+        sent2 = send_ntfy_cooldown("schwab_token", "Expired", "Token still down", hours=6.0, base_path=self.test_path)
+        self.assertTrue(sent1)
+        self.assertFalse(sent2)
+        self.assertEqual(mock_send.call_count, 1)
+
+        recovered = clear_ntfy_cooldown("schwab_token", "Restored", "Token back", base_path=self.test_path)
+        self.assertTrue(recovered)
+        self.assertEqual(mock_send.call_count, 2)
+        # Second clear when not active is a no-op
+        self.assertFalse(clear_ntfy_cooldown("schwab_token", "Restored", "Token back", base_path=self.test_path))
+
+    @patch("logic.lib_notifications.send_ntfy_notification")
+    def test_atomic_tokens_db_validation_and_install(self, _mock_send):
+        """Test install_tokens_db rejects corrupt bytes and atomically installs valid SQLite tokens.db."""
+        target_db = self.test_path / "secrets" / "tokens.db"
+        target_db.parent.mkdir(parents=True, exist_ok=True)
+
+        with self.assertRaises(ValueError):
+            install_tokens_db(b"not a sqlite file at all", tokens_db=target_db)
+        self.assertFalse(target_db.exists())
+
+        # Build a valid candidate SQLite tokens.db
+        cand = self.test_path / "candidate_tokens.db"
+        conn = sqlite3.connect(cand)
+        conn.execute(
+            "CREATE TABLE schwabdev (access_token_issued TEXT, refresh_token_issued TEXT, access_token TEXT, refresh_token TEXT, id_token TEXT, expires_in INTEGER, token_type TEXT, scope TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO schwabdev VALUES ('2026-12-07T12:00:00+00:00', '2026-12-07T12:00:00+00:00', 'acc_123456789012345', 'ref_123456789012345', '', 1800, 'Bearer', 'api')"
+        )
+        conn.commit()
+        conn.close()
+
+        ok, msg = validate_tokens_sqlite_file(cand)
+        self.assertTrue(ok, msg)
+
+        res = install_tokens_db(cand.read_bytes(), tokens_db=target_db)
+        self.assertEqual(res["status"], "Success")
+        self.assertTrue(target_db.exists())
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,24 +1,153 @@
 import json
+import os
+import shutil
+import sqlite3
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import schwabdev as sd
 from alpaca.trading.client import TradingClient
 from alpaca.data.historical.corporate_actions import CorporateActionsClient
 
+from logic.lib_files import get_config
+
+
+DEFAULT_TOKENS_DB = Path(__file__).resolve().parent.parent / 'secrets' / 'tokens.db'
+DEFAULT_KEYS_FILE = Path(__file__).resolve().parent.parent / 'secrets' / 'keys.json'
+SCHWAB_REFRESH_TOKEN_LIFETIME_SECONDS = 7 * 24 * 60 * 60
+SCHWAB_REFRESH_THRESHOLD_SECONDS = 3630  # Matches schwabdev's 60.5-minute threshold
+
+
+class SchwabTokenUnavailableError(RuntimeError):
+    """Raised when the Schwab refresh token is missing, unreadable, or expired."""
+
+
+def check_schwab_refresh_token(
+    tokens_db: str | Path | None = None,
+    min_remaining_seconds: int = SCHWAB_REFRESH_THRESHOLD_SECONDS,
+) -> tuple[bool, str]:
+    """
+    Checks secrets/tokens.db in read-only mode to verify a usable Schwab refresh token exists
+    before invoking schwabdev (which otherwise prompts interactively via input()).
+    """
+    db_path = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
+    if not db_path.exists():
+        return False, f"Token database not found at {db_path}"
+
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        row = conn.execute(
+            "SELECT refresh_token, refresh_token_issued FROM schwabdev LIMIT 1"
+        ).fetchone()
+    except Exception as e:
+        return False, f"Failed to read token database: {e}"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    if not row or not row[0] or not row[1]:
+        return False, "No Schwab refresh token stored in database"
+
+    _, rt_issued_str = row
+    try:
+        rt_issued = datetime.fromisoformat(rt_issued_str)
+        if rt_issued.tzinfo is None:
+            rt_issued = rt_issued.replace(tzinfo=timezone.utc)
+    except Exception as e:
+        return False, f"Invalid refresh_token_issued timestamp ({rt_issued_str}): {e}"
+
+    expires_at = rt_issued + timedelta(seconds=SCHWAB_REFRESH_TOKEN_LIFETIME_SECONDS)
+    remaining_seconds = (expires_at - datetime.now(timezone.utc)).total_seconds()
+
+    if remaining_seconds <= 0:
+        return False, f"Schwab refresh token expired (issued {rt_issued_str})"
+    if remaining_seconds < min_remaining_seconds:
+        return (
+            False,
+            f"Schwab refresh token expiring soon ({int(remaining_seconds // 60)}m remaining; issued {rt_issued_str})",
+        )
+
+    return True, f"Valid ({remaining_seconds / 3600:.1f}h remaining)"
+
+
+def get_schwab_refresh_token_expiry_display(tokens_db: str | Path | None = None) -> str:
+    """
+    Read-only helper for dashboard display of Schwab refresh token expiration countdown.
+    Never opens a write transaction or interactive auth flow on secrets/tokens.db.
+    """
+    db_path = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
+    if not db_path.exists():
+        return "Refresh token unavailable (tokens.db missing)"
+
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        row = conn.execute(
+            "SELECT refresh_token_issued FROM schwabdev LIMIT 1"
+        ).fetchone()
+    except Exception:
+        return "Refresh token status unreadable"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    if not row or not row[0]:
+        return "Refresh token not found in database"
+
+    try:
+        rt_issued = datetime.fromisoformat(row[0])
+        if rt_issued.tzinfo is None:
+            rt_issued = rt_issued.replace(tzinfo=timezone.utc)
+    except Exception:
+        return "Refresh token timestamp invalid"
+
+    rt_delta = (rt_issued + timedelta(seconds=SCHWAB_REFRESH_TOKEN_LIFETIME_SECONDS)) - datetime.now(timezone.utc)
+    if rt_delta.total_seconds() <= 0:
+        return "Refresh token expired — re-authentication required"
+
+    days = rt_delta.days
+    hours, remainder = divmod(rt_delta.seconds, 3600)
+    minutes, _ = divmod(remainder, 60)
+    if days > 0:
+        return f"Refresh token expires in: {days}d {hours}h {minutes}m"
+    return f"Refresh token expires in: {hours}h {minutes}m"
+
 
 def create_client_schwab():
     """
     Creates and returns a Schwab client using schwabdev library.
+    Raises SchwabTokenUnavailableError instead of blocking on interactive auth if token is missing/expired.
     """
     creds_file = Path(__file__).resolve().parent.parent / 'secrets' / 'keys.json'
-    tokens_db = Path(__file__).resolve().parent.parent / 'secrets' / 'tokens.db'
+    tokens_db = DEFAULT_TOKENS_DB
+
+    token_ok, reason = check_schwab_refresh_token(tokens_db)
+    if not token_ok:
+        raise SchwabTokenUnavailableError(reason)
+
     with open(creds_file, 'r') as f:
         keys = json.load(f)
+
+    def _reject_interactive_auth(_auth_url):
+        raise SchwabTokenUnavailableError("Interactive Schwab re-authentication required")
 
     return sd.Client(
         keys['schwab']['app_key'],
         keys['schwab']['app_secret'],
         tokens_db=str(tokens_db),
+        call_on_auth=_reject_interactive_auth,
+        open_browser_for_auth=False,
     )
 
 def create_client_alpaca_trading(paper: bool = True) -> TradingClient:
@@ -59,10 +188,6 @@ def test_client_schwab():
     for account in accounts:
         print(json.dumps(account, indent=4))
 
-import time
-import urllib.request
-from datetime import datetime
-
 def ping_schwab_client():
     st = time.time()
     try:
@@ -96,7 +221,8 @@ def ping_alpaca_client():
 def ping_edgar_client():
     st = time.time()
     try:
-        headers = {'User-Agent': 'GillsQuant Research/1.0 (contact@gillsquant.com)'}
+        ua = get_config().get('sec_user_agent') or 'GillsQuant Research/2.0 (contact@gillsquant.local)'
+        headers = {'User-Agent': ua}
         url = 'https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=10-Q&count=10&output=atom'
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=8) as resp:
@@ -110,6 +236,223 @@ def ping_edgar_client():
     except Exception as e:
         return {'status': 'error', 'code': 500, 'latency_ms': 0, 'message': str(e)}
 
+
+def get_schwab_token_status(tokens_db: str | Path | None = None) -> dict:
+    """
+    Read-only inspection of `secrets/tokens.db` returning detailed access & refresh token countdowns
+    for both the `/settings` laptop dashboard and the `:8001` mobile PWA.
+    """
+    db_path = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
+    if not db_path.exists():
+        return {"exists": False, "valid": False, "message": f"tokens.db not found at {db_path}"}
+
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        row = conn.execute(
+            "SELECT access_token_issued, refresh_token_issued, access_token, refresh_token, expires_in FROM schwabdev LIMIT 1"
+        ).fetchone()
+    except Exception as e:
+        return {"exists": True, "valid": False, "error": str(e)}
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    if not row:
+        return {"exists": True, "valid": False, "message": "No tokens stored in database"}
+
+    at_issued_str, rt_issued_str, at_val, rt_val, expires_in = row
+    now = datetime.now(timezone.utc)
+
+    def _parse_iso(val):
+        if not val:
+            return None
+        try:
+            dt = datetime.fromisoformat(val)
+            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+        except Exception:
+            return None
+
+    at_issued = _parse_iso(at_issued_str)
+    rt_issued = _parse_iso(rt_issued_str)
+    at_lifetime = int(expires_in) if expires_in else 1800
+
+    at_expires_in_sec = max(0, int(at_lifetime - (now - at_issued).total_seconds())) if at_issued else 0
+    at_valid = at_expires_in_sec > 60
+
+    rt_expires_in_sec = max(0, int(SCHWAB_REFRESH_TOKEN_LIFETIME_SECONDS - (now - rt_issued).total_seconds())) if rt_issued else 0
+    rt_valid = rt_expires_in_sec > SCHWAB_REFRESH_THRESHOLD_SECONDS
+
+    return {
+        "exists": True,
+        "valid": bool(at_valid and rt_valid),
+        "access_token_issued": at_issued_str,
+        "refresh_token_issued": rt_issued_str,
+        "access_token_valid": bool(at_valid),
+        "access_token_expires_in": at_expires_in_sec,
+        "refresh_token_valid": bool(rt_valid),
+        "refresh_token_expires_in": rt_expires_in_sec,
+        "display": get_schwab_refresh_token_expiry_display(db_path),
+        "access_token_preview": f"{at_val[:6]}...{at_val[-4:]}" if at_val and len(at_val) > 12 else "N/A",
+        "refresh_token_preview": f"{rt_val[:6]}...{rt_val[-4:]}" if rt_val and len(rt_val) > 12 else "N/A",
+    }
+
+
+def get_schwab_auth_url(callback_url: str = "https://127.0.0.1", creds_file: str | Path | None = None) -> dict:
+    """Generates the official Schwab OAuth2 login URL for laptop `/settings` or mobile PWA."""
+    c_path = Path(creds_file) if creds_file is not None else DEFAULT_KEYS_FILE
+    with open(c_path, 'r', encoding='utf-8') as f:
+        keys = json.load(f)
+    app_key = keys['schwab']['app_key']
+    url = f"https://api.schwabapi.com/v1/oauth/authorize?client_id={app_key}&redirect_uri={urllib.parse.quote(callback_url, safe='')}"
+    return {"auth_url": url, "callback_url": callback_url}
+
+
+def validate_tokens_sqlite_file(candidate_path: str | Path) -> tuple[bool, str]:
+    """Verifies a candidate SQLite `tokens.db` passes `PRAGMA integrity_check` and contains valid Schwab tokens."""
+    p = Path(candidate_path)
+    if not p.exists() or p.stat().st_size < 100:
+        return False, "Uploaded file is empty or too small to be a valid SQLite database"
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5.0)
+        integ = conn.execute("PRAGMA integrity_check").fetchone()
+        if not integ or integ[0] != "ok":
+            return False, f"SQLite integrity check failed: {integ}"
+        row = conn.execute(
+            "SELECT refresh_token_issued, access_token, refresh_token FROM schwabdev LIMIT 1"
+        ).fetchone()
+        if not row or not row[0] or not row[2]:
+            return False, "Database missing `schwabdev` refresh_token record"
+        return True, "OK"
+    except Exception as e:
+        return False, f"Invalid tokens.db SQLite file: {e}"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def install_tokens_db(
+    source: bytes | str | Path,
+    tokens_db: str | Path | None = None,
+) -> dict:
+    """
+    Atomically validates and installs a new `secrets/tokens.db` file:
+      1. Writes to a temporary sibling file
+      2. Runs SQLite `PRAGMA integrity_check` + `schwabdev` table validation
+      3. Backs up previous `tokens.db` -> `tokens.db.bak` and swaps via `os.replace()`
+      4. Clears any active Schwab token alert cooldown
+    """
+    target = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.parent / f".tokens.upload.{os.getpid()}.{int(time.time() * 1000)}.tmp"
+
+    try:
+        if isinstance(source, (bytes, bytearray)):
+            tmp_path.write_bytes(source)
+        else:
+            src_p = Path(source)
+            if src_p.resolve() == target.resolve():
+                ok, reason = validate_tokens_sqlite_file(target)
+                if not ok:
+                    raise ValueError(reason)
+                from logic.lib_notifications import clear_ntfy_cooldown
+                clear_ntfy_cooldown("schwab_token", "Gills Quant: Schwab Token Restored", "Schwab OAuth token verified.")
+                return {"status": "Success", "token_status": get_schwab_token_status(target)}
+            shutil.copy2(src_p, tmp_path)
+
+        ok, reason = validate_tokens_sqlite_file(tmp_path)
+        if not ok:
+            raise ValueError(reason)
+
+        if target.exists():
+            shutil.copy2(target, target.with_suffix(".db.bak"))
+        os.replace(tmp_path, target)
+
+        from logic.lib_notifications import clear_ntfy_cooldown
+        clear_ntfy_cooldown("schwab_token", "Gills Quant: Schwab Token Restored", "New Schwab OAuth token installed and verified.")
+        return {"status": "Success", "token_status": get_schwab_token_status(target)}
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except Exception:
+                pass
+
+
+def refresh_schwab_tokens(
+    redirect_url_or_code: str | None = None,
+    tokens_db: str | Path | None = None,
+    creds_file: str | Path | None = None,
+) -> dict:
+    """
+    Exchanges a pasted Schwab redirect URL (`https://127.0.0.1/?code=...`) or forces an OAuth refresh
+    against an isolated temporary SQLite copy, then atomically installs it into `secrets/tokens.db`.
+    """
+    target = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
+    c_path = Path(creds_file) if creds_file is not None else DEFAULT_KEYS_FILE
+    with open(c_path, 'r', encoding='utf-8') as f:
+        keys = json.load(f)
+    app_key = keys['schwab']['app_key']
+    app_secret = keys['schwab']['app_secret']
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    work_db = target.parent / f".tokens.refresh.{os.getpid()}.{int(time.time() * 1000)}.tmp"
+    if target.exists():
+        shutil.copy2(target, work_db)
+
+    client = None
+    try:
+        if redirect_url_or_code and redirect_url_or_code.strip():
+            code_input = redirect_url_or_code.strip()
+            client = sd.Client(
+                app_key,
+                app_secret,
+                tokens_db=str(work_db),
+                call_on_auth=lambda _url: code_input,
+                open_browser_for_auth=False,
+            )
+            updated = client.tokens.update_tokens(force_refresh_token=True)
+        else:
+            client = sd.Client(
+                app_key,
+                app_secret,
+                tokens_db=str(work_db),
+                call_on_auth=lambda _url: (_ for _ in ()).throw(SchwabTokenUnavailableError("Redirect URL required for expired refresh token")),
+                open_browser_for_auth=False,
+            )
+            updated = client.tokens.update_tokens(force_access_token=True)
+        if client is not None and hasattr(client, 'tokens'):
+            try:
+                client.tokens._close()
+            except Exception:
+                pass
+            client = None
+
+        install_res = install_tokens_db(work_db, tokens_db=target)
+        return {
+            "updated": bool(updated),
+            "status": install_res["status"],
+            "token_status": install_res["token_status"],
+        }
+    finally:
+        if client is not None and hasattr(client, 'tokens'):
+            try:
+                client.tokens._close()
+            except Exception:
+                pass
+        if work_db.exists():
+            try:
+                work_db.unlink()
+            except Exception:
+                pass
+
 def ping_all_api_clients():
     return {
         'schwab': ping_schwab_client(),
@@ -117,3 +460,104 @@ def ping_all_api_clients():
         'edgar': ping_edgar_client(),
         'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
+
+
+def get_polygon_api_key(creds_file: str | Path | None = None) -> str | None:
+    """Returns the Polygon / Massive API key from secrets/keys.json if configured."""
+    path = Path(creds_file) if creds_file is not None else (Path(__file__).resolve().parent.parent / 'secrets' / 'keys.json')
+    if not path.exists():
+        return None
+    try:
+        with open(path, 'r') as f:
+            keys = json.load(f)
+        return keys.get('polygon_key') or keys.get('massive_key') or None
+    except Exception:
+        return None
+
+
+def _polygon_paginated_get(initial_url: str, api_key: str, pace_seconds: float = 0.25, max_retries: int = 4) -> list[dict]:
+    """Fetches all paginated results from a Polygon v3 reference endpoint with automatic 429 Free-Tier backoff."""
+    results: list[dict] = []
+    url: str | None = initial_url
+    headers = {'User-Agent': 'GillsQuant/2.0'}
+
+    while url:
+        full_url = url if 'apiKey=' in url else f"{url}{'&' if '?' in url else '?'}apiKey={urllib.parse.quote(api_key)}"
+        payload = None
+        for attempt in range(max_retries):
+            try:
+                req = urllib.request.Request(full_url, headers=headers)
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    payload = json.loads(resp.read().decode('utf-8'))
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < max_retries - 1:
+                    # Polygon Free Basic tier allows 5 req/min (~12s/req)
+                    time.sleep(13.0 * (attempt + 1))
+                    continue
+                raise
+            except Exception:
+                if attempt < max_retries - 1:
+                    time.sleep(2 ** attempt)
+                    continue
+                raise
+
+        if not isinstance(payload, dict):
+            break
+        batch = payload.get('results') or []
+        if isinstance(batch, list):
+            results.extend(batch)
+        next_url = payload.get('next_url')
+        if next_url and pace_seconds > 0:
+            time.sleep(pace_seconds)
+        url = next_url
+
+    return results
+
+
+def fetch_polygon_splits(
+    start_date: str,
+    end_date: str | None = None,
+    ticker: str | None = None,
+    pace_seconds: float = 0.25,
+) -> list[dict]:
+    """
+    Fetches market-wide or single-ticker stock splits from Polygon/Massive indexed by true execution_date (ex-date).
+    """
+    api_key = get_polygon_api_key()
+    if not api_key:
+        return []
+    params: list[tuple[str, str]] = [('limit', '1000'), ('sort', 'execution_date'), ('order', 'asc')]
+    if ticker:
+        params.append(('ticker', ticker))
+    if end_date is None or start_date == end_date:
+        params.append(('execution_date', start_date[:10]))
+    else:
+        params.append(('execution_date.gte', start_date[:10]))
+        params.append(('execution_date.lte', end_date[:10]))
+    url = f"https://api.polygon.io/v3/reference/splits?{urllib.parse.urlencode(params)}"
+    return _polygon_paginated_get(url, api_key=api_key, pace_seconds=pace_seconds)
+
+
+def fetch_polygon_dividends(
+    start_date: str,
+    end_date: str | None = None,
+    ticker: str | None = None,
+    pace_seconds: float = 0.25,
+) -> list[dict]:
+    """
+    Fetches market-wide or single-ticker cash dividends from Polygon/Massive indexed by true ex_dividend_date.
+    """
+    api_key = get_polygon_api_key()
+    if not api_key:
+        return []
+    params: list[tuple[str, str]] = [('limit', '1000'), ('sort', 'ex_dividend_date'), ('order', 'asc')]
+    if ticker:
+        params.append(('ticker', ticker))
+    if end_date is None or start_date == end_date:
+        params.append(('ex_dividend_date', start_date[:10]))
+    else:
+        params.append(('ex_dividend_date.gte', start_date[:10]))
+        params.append(('ex_dividend_date.lte', end_date[:10]))
+    url = f"https://api.polygon.io/v3/reference/dividends?{urllib.parse.urlencode(params)}"
+    return _polygon_paginated_get(url, api_key=api_key, pace_seconds=pace_seconds)

@@ -13,10 +13,18 @@ def get_cron_pipeline_matrix():
     cron_log_content = ""
     if os.path.exists(temp_cron_file):
         try:
-            with open(temp_cron_file, 'r') as f:
-                lines = f.readlines()
-                # Display up to last 40 lines to keep console view compact and readable
-                cron_log_content = "".join(lines[-40:])
+            file_size = os.path.getsize(temp_cron_file)
+            read_bytes = min(file_size, 65536)
+            with open(temp_cron_file, 'rb') as f:
+                if file_size > read_bytes:
+                    f.seek(file_size - read_bytes)
+                raw = f.read(read_bytes).replace(b'\x00', b'')
+            text = raw.decode('utf-8', errors='replace')
+            lines = text.splitlines(keepends=True)
+            if file_size > read_bytes and len(lines) > 1:
+                lines = lines[1:]  # Drop potentially partial leading line after seek
+            # Display up to last 40 lines to keep console view compact and readable
+            cron_log_content = "".join(lines[-40:])
         except Exception as e:
             cron_log_content = f"Error reading log: {e}"
 
@@ -150,9 +158,9 @@ def get_cron_pipeline_matrix():
         {
             'time': '23:45 PM',
             'event': 'monthly_cold_backup',
-            'name': 'Monthly Cold Zarr Store Backup',
+            'name': 'Monthly Parquet Archive Compaction',
             'script': 'dm.make_month_cold_backup()',
-            'description': 'Archives current and previous month slices to consolidated Zarr stores in data/cold/.',
+            'description': 'Compacts active and previous month slices into sorted Zstd Parquet archives + SHA256SUMS.',
             'frequency': 'Daily at 23:45 PM',
             'status': get_job_status('monthly_cold_backup', '23:45 PM', '23:45')
         },
@@ -161,11 +169,25 @@ def get_cron_pipeline_matrix():
             'event': 'daily_notification',
             'name': 'Daily System Status Notification',
             'script': 'send_daily_notification()',
-            'description': 'Dispatches daily pipeline execution report and status summary.',
+            'description': 'Dispatches daily Schwab refresh token countdown and status summary via Ntfy.',
             'frequency': 'Daily at 23:55 PM',
             'status': get_job_status('daily_notification', '23:55 PM', '23:55')
         }
     ]
+
+    # Automatically include any custom dynamic tasks registered via run_daily() in gill_01_master.py
+    known_events = {j['event'] for j in pipeline_jobs}
+    for custom_key, custom_state in cron_status.items():
+        if custom_key not in known_events:
+            pipeline_jobs.append({
+                'time': 'Dynamic',
+                'event': custom_key,
+                'name': custom_key.replace('_', ' ').title(),
+                'script': 'scripts/gill_01_master.py',
+                'description': 'Custom task registered dynamically in gill_01_master.py.',
+                'frequency': 'Custom Schedule',
+                'status': str(custom_state),
+            })
 
     return {
         'jobs': pipeline_jobs,

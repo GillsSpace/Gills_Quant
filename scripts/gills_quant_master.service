@@ -1,0 +1,16 @@
+[Unit]
+Description=Gills Quant Master Orchestrator Service
+After=network.target tailscaled.service
+
+[Service]
+User=willse
+WorkingDirectory=/home/willse/Gills_Quant
+Environment="POLARS_MAX_THREADS=4"
+ExecStart=/home/willse/Gills_Quant/.venv/bin/python -m scripts.gill_01_master --daemon
+StandardOutput=append:/home/willse/Gills_Quant/logs/temp_cron_log.log
+StandardError=append:/home/willse/Gills_Quant/logs/temp_cron_log.log
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

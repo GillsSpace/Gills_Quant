@@ -6,8 +6,50 @@
 <div style="font-family: Georgia, Garamond, 'Times New Roman', Times, serif; max-width: 1200px; margin: 0 auto; padding: 1.5rem 0;">
     <h1 style="font-size: 2.5rem; font-weight: bold; margin-bottom: 0.5rem; color: var(--heading-color); font-style: normal;">Settings</h1>
     <p style="color: var(--sub-color); font-size: 1.15rem; margin-bottom: 2rem; font-style: italic; line-height: 1.6;">
-        Manage your user preferences, visual themes, and system display parameters.
+        Manage Schwab OAuth tokens directly from your laptop, visual themes, and system display parameters.
     </p>
+
+    <!-- CARD: SCHWAB OAUTH TOKEN MANAGER (LAPTOP RE-AUTH & ATOMIC UPLOAD) -->
+    <div class="quant-box border-emerald" style="margin-bottom: 2rem;">
+        <div class="quant-head">
+            <div class="quant-title">SCHWAB OAUTH TOKEN MANAGER</div>
+            <div class="quant-tag" id="tok-badge">{% if token_status and token_status.refresh_token_valid %}VALID{% else %}ACTION REQUIRED{% endif %}</div>
+        </div>
+        <div class="quant-sub">Re-authenticate your 7-day Schwab OAuth token directly from your laptop browser or upload a verified <code>tokens.db</code> file (atomic SQLite swap).</div>
+        <div class="quant-body">
+            <div class="quant-data-list" style="margin-bottom: 1.25rem;">
+                <div class="quant-data-row">
+                    <span class="quant-data-label">Refresh Token Status</span>
+                    <span class="quant-data-val {% if token_status and token_status.refresh_token_valid %}green{% else %}gold{% endif %}" id="tok-display-str">
+                        {{ token_status.display if token_status else 'Checking...' }}
+                    </span>
+                </div>
+                <div class="quant-data-row">
+                    <span class="quant-data-label">Last Issued (UTC)</span>
+                    <span class="quant-data-val" id="tok-issued-str">{{ token_status.refresh_token_issued if token_status and token_status.refresh_token_issued else 'N/A' }}</span>
+                </div>
+            </div>
+
+            <div style="display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem;">
+                <button type="button" onclick="openSchwabAuth()" class="quant-action-btn" style="width: auto;">1. Open Schwab Login Tab ↗</button>
+                <button type="button" onclick="submitTokenRefresh(false)" class="quant-action-btn" style="width: auto;">⚡ Force Access Token Refresh</button>
+            </div>
+
+            <div style="display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: center; margin-bottom: 1rem;">
+                <input id="schwab-redirect-input" type="text" placeholder="Paste full https://127.0.0.1/?code=... redirect URL after logging in"
+                       style="flex: 1; min-width: 280px; padding: 0.55rem 0.75rem; font-family: var(--font-mono); font-size: 0.8rem; background: rgba(0,0,0,0.2); color: var(--card-val-color); border: 1px solid var(--card-divider);">
+                <button type="button" onclick="submitTokenRefresh(true)" class="quant-action-btn" style="width: auto;">2. Exchange Code &amp; Save Token</button>
+            </div>
+
+            <div style="display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: center; border-top: 1px solid var(--card-divider); padding-top: 0.85rem;">
+                <span style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--card-sub-color);">Or upload tokens.db directly:</span>
+                <input id="tokens-db-file" type="file" accept=".db,.sqlite" style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--card-label-color);">
+                <button type="button" onclick="uploadTokensFile()" class="quant-action-btn" style="width: auto;">Upload &amp; Verify tokens.db</button>
+            </div>
+
+            <div id="tok-action-msg" style="margin-top: 0.75rem; font-family: var(--font-mono); font-size: 0.8rem; color: var(--accent-emerald);"></div>
+        </div>
+    </div>
 
     <!-- CARD: THEME SELECTION -->
     <div class="quant-box border-blue" style="margin-bottom: 2rem;">
@@ -364,5 +406,92 @@
         const activeKey = localStorage.getItem('gills_quant_active_theme_key') || 'midnight';
         selectTheme(activeKey);
     });
+
+    async function openSchwabAuth() {
+        const msg = document.getElementById('tok-action-msg');
+        msg.style.color = 'var(--sub-color)';
+        msg.innerText = 'Fetching Schwab authorization URL...';
+        try {
+            const res = await fetch('/api/token/auth-url');
+            const data = await res.json();
+            if (data.auth_url) {
+                window.open(data.auth_url, '_blank', 'noopener');
+                msg.style.color = 'var(--accent-gold)';
+                msg.innerText = 'Opened Schwab login in a new tab. After approving, copy the https://127.0.0.1/?code=... URL and paste it above.';
+            } else {
+                msg.style.color = '#ef4444';
+                msg.innerText = 'Failed to generate auth URL: ' + (data.message || 'Unknown error');
+            }
+        } catch (err) {
+            msg.style.color = '#ef4444';
+            msg.innerText = 'Error: ' + err;
+        }
+    }
+
+    async function submitTokenRefresh(requireRedirect) {
+        const msg = document.getElementById('tok-action-msg');
+        const input = document.getElementById('schwab-redirect-input');
+        const redirectUrl = input ? input.value.trim() : '';
+        if (requireRedirect && !redirectUrl) {
+            msg.style.color = '#ef4444';
+            msg.innerText = 'Please paste the https://127.0.0.1/?code=... redirect URL first.';
+            return;
+        }
+        msg.style.color = 'var(--sub-color)';
+        msg.innerText = 'Updating & verifying tokens.db...';
+        try {
+            const res = await fetch('/api/token/refresh', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({redirect_url: requireRedirect ? redirectUrl : null})
+            });
+            const data = await res.json();
+            if (res.ok && data.token_status) {
+                document.getElementById('tok-display-str').innerText = data.token_status.display || 'Valid';
+                document.getElementById('tok-issued-str').innerText = data.token_status.refresh_token_issued || '';
+                document.getElementById('tok-badge').innerText = data.token_status.refresh_token_valid ? 'VALID' : 'CHECK';
+                if (input && requireRedirect) input.value = '';
+                msg.style.color = 'var(--accent-emerald)';
+                msg.innerText = '✓ Schwab tokens updated and verified atomically!';
+            } else {
+                msg.style.color = '#ef4444';
+                msg.innerText = 'Update failed: ' + (data.message || JSON.stringify(data));
+            }
+        } catch (err) {
+            msg.style.color = '#ef4444';
+            msg.innerText = 'Error: ' + err;
+        }
+    }
+
+    async function uploadTokensFile() {
+        const msg = document.getElementById('tok-action-msg');
+        const fileInput = document.getElementById('tokens-db-file');
+        if (!fileInput || !fileInput.files.length) {
+            msg.style.color = '#ef4444';
+            msg.innerText = 'Select a tokens.db file to upload first.';
+            return;
+        }
+        const formData = new FormData();
+        formData.append('file', fileInput.files[0]);
+        msg.style.color = 'var(--sub-color)';
+        msg.innerText = 'Uploading & running SQLite integrity check...';
+        try {
+            const res = await fetch('/api/token/upload', {method: 'POST', body: formData});
+            const data = await res.json();
+            if (res.ok && data.token_status) {
+                document.getElementById('tok-display-str').innerText = data.token_status.display || 'Valid';
+                document.getElementById('tok-issued-str').innerText = data.token_status.refresh_token_issued || '';
+                document.getElementById('tok-badge').innerText = data.token_status.refresh_token_valid ? 'VALID' : 'CHECK';
+                msg.style.color = 'var(--accent-emerald)';
+                msg.innerText = '✓ Uploaded tokens.db passed integrity check and is now live!';
+            } else {
+                msg.style.color = '#ef4444';
+                msg.innerText = 'Upload rejected: ' + (data.message || JSON.stringify(data));
+            }
+        } catch (err) {
+            msg.style.color = '#ef4444';
+            msg.innerText = 'Error: ' + err;
+        }
+    }
 </script>
 {% endblock %}

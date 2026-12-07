@@ -1,6 +1,70 @@
 from datetime import datetime, date, time, timedelta
+from functools import lru_cache
+from zoneinfo import ZoneInfo
 
-def round_to_nearest_5m(dt:datetime) -> datetime:
+ET_TZ = ZoneInfo("America/New_York")
+
+
+def now_et() -> datetime:
+    """Returns current timezone-aware datetime in America/New_York."""
+    return datetime.now(ET_TZ)
+
+
+@lru_cache(maxsize=1)
+def _get_xnys_calendar():
+    import exchange_calendars as xcals
+    return xcals.get_calendar("XNYS")
+
+
+def _coerce_date_str(day_or_dt: str | date | datetime | None = None) -> str:
+    if day_or_dt is None:
+        return now_et().strftime("%Y-%m-%d")
+    if isinstance(day_or_dt, datetime):
+        if day_or_dt.tzinfo is not None:
+            day_or_dt = day_or_dt.astimezone(ET_TZ)
+        return day_or_dt.strftime("%Y-%m-%d")
+    if isinstance(day_or_dt, date):
+        return day_or_dt.strftime("%Y-%m-%d")
+    return str(day_or_dt)[:10]
+
+
+def is_nyse_trading_day(day_or_dt: str | date | datetime | None = None) -> bool:
+    """Returns True if the given date is an open NYSE session (excludes weekends & NYSE holidays)."""
+    d_str = _coerce_date_str(day_or_dt)
+    try:
+        cal = _get_xnys_calendar()
+        return bool(cal.is_session(d_str))
+    except Exception:
+        return datetime.strptime(d_str, "%Y-%m-%d").weekday() < 5
+
+
+def get_nyse_close_time(day_or_dt: str | date | datetime | None = None) -> str:
+    """
+    Returns NYSE regular session close time in ET (`'16:00'` on normal sessions,
+    `'13:00'` on early-close half-days such as Black Friday, July 3, and Dec 24).
+    """
+    d_str = _coerce_date_str(day_or_dt)
+    try:
+        cal = _get_xnys_calendar()
+        if not cal.is_session(d_str):
+            return "16:00"
+        close_ts = cal.session_close(d_str).tz_convert("America/New_York")
+        return close_ts.strftime("%H:%M")
+    except Exception:
+        return "16:00"
+
+
+def is_nyse_rth(dt: datetime | None = None) -> bool:
+    """Returns True when `dt` falls within active NYSE regular trading hours (`09:30` .. `close_et`)."""
+    cur = dt.astimezone(ET_TZ) if (dt is not None and dt.tzinfo is not None) else (dt or now_et())
+    if not is_nyse_trading_day(cur):
+        return False
+    t_str = cur.strftime("%H:%M")
+    close_str = get_nyse_close_time(cur)
+    return "09:30" <= t_str <= close_str
+
+
+def round_to_nearest_5m(dt: datetime) -> datetime:
     """Round a datetime object to the nearest 5 minutes."""
     discard = timedelta(minutes=dt.minute % 5,
                         seconds=dt.second,
@@ -10,7 +74,8 @@ def round_to_nearest_5m(dt:datetime) -> datetime:
         dt += timedelta(minutes=5)
     return dt
 
-def return_datetime_shift(dt:datetime, mins:int=None, n:int=None) -> datetime:
+
+def return_datetime_shift(dt: datetime, mins: int = None, n: int = None) -> datetime:
     """Return a datetime object shifted by a certain number of minutes or 5-minute intervals."""
     if mins is not None:
         shifted_dt = dt + timedelta(minutes=mins)
@@ -20,7 +85,8 @@ def return_datetime_shift(dt:datetime, mins:int=None, n:int=None) -> datetime:
         shifted_dt = dt
     return shifted_dt
 
-def return_time_str_range(start:str, end:str=None, n=None) -> list:
+
+def return_time_str_range(start: str, end: str = None, n=None) -> list:
     """
     Return a list of time strings in 5 minute intervals
 
@@ -50,7 +116,8 @@ def return_time_str_range(start:str, end:str=None, n=None) -> list:
             time_range.reverse()
     return time_range
 
-def return_day_str_range(start:str, end:str=None, n=None, exclude_weekends:bool=False) -> list:
+
+def return_day_str_range(start: str, end: str = None, n=None, exclude_weekends: bool = False) -> list:
     """
     Return a list of day strings in daily intervals
 
@@ -83,7 +150,8 @@ def return_day_str_range(start:str, end:str=None, n=None, exclude_weekends:bool=
             day_range.reverse()
     return day_range
 
-def return_time_str_shift(time:str, mins:int=None, n:int=None) -> str:
+
+def return_time_str_shift(time: str, mins: int = None, n: int = None) -> str:
     """Return a time string shifted by a certain number of minutes or 5-minute intervals."""
     time_dt = datetime.strptime(time, "%H:%M")
     if mins is not None:
