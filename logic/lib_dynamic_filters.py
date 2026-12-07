@@ -13,7 +13,6 @@ import re
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
 import numpy as np
 import polars as pl
-import xarray as xr
 
 
 class FieldExpr:
@@ -225,73 +224,61 @@ class UniverseMask:
         Parameters:
         - `days` (`Sequence[str]`): Chronological list of date strings (`YYYY-MM-DD`) aligned along axis 0.
         - `symbols` (`Sequence[str]`): List of ticker symbol strings aligned along the symbols axis.
-        - `mask` (`np.ndarray`): 2D `(Days x Symbols)` or 3D `(Days x Times x Symbols)` boolean NumPy array.
-        - `times` (`Sequence[str]`, optional): List of intraday time slot strings (`HH:MM`) aligned along axis 1 for 3D masks.
+        - `mask` (`np.ndarray`): 2D `(T x N)` (or legacy 3D `(Days x Times x N)`) boolean NumPy array.
+        - `times` (`Sequence[str]`, optional): List of intraday time slot strings (`HH:MM`) aligned with axis 0 of a 2D intraday mask (or axis 1 of a 3D mask).
         """
-        self.days = list(days)
+        self.days = [str(d)[:10] for d in days]
         self.symbols = np.array(symbols, dtype=object)
-        self.times = list(times) if times else None
+        self.times = [str(t) for t in times] if times is not None else None
         self.mask = np.asarray(mask, dtype=bool)
-        self._day_to_idx = {d: i for i, d in enumerate(self.days)}
+        self._day_to_idx: Dict[str, int] = {}
+        self._day_to_rows: Dict[str, List[int]] = {}
+        self._dt_to_row: Dict[Tuple[str, str], int] = {}
+        for idx, d in enumerate(self.days):
+            self._day_to_idx.setdefault(d, idx)
+            self._day_to_rows.setdefault(d, []).append(idx)
+            if self.times is not None and self.mask.ndim == 2 and idx < len(self.times):
+                self._dt_to_row[(d, self.times[idx])] = idx
         self._time_to_idx = {t: i for i, t in enumerate(self.times)} if self.times else {}
 
-    def get_active_symbols(self, day: str, time: Optional[str] = None) -> List[str]:
+    def get_active_symbols(self, day_or_idx: Union[str, int], time: Optional[str] = None) -> List[str]:
         """
-        Retrieves the list of active ticker symbols matching all filter criteria on a specific day/time.
-
-        Parameters:
-        - `day` (`str`): Target date string (`YYYY-MM-DD`).
-        - `time` (`str`, optional): Intraday time slot string (`HH:MM`). If omitted on 3D masks, returns symbols active at any time during the day.
-
-        Returns:
-        - `list[str]`: List of uppercase ticker symbol strings meeting the criteria.
+        Retrieves the list of active ticker symbols matching all filter criteria on a specific step, day, or (day, time).
         """
-        if day not in self._day_to_idx:
-            return []
-        d_idx = self._day_to_idx[day]
-        if self.mask.ndim == 2:
-            active_bool = self.mask[d_idx, :]
-        elif time is not None and time in self._time_to_idx:
-            t_idx = self._time_to_idx[time]
-            active_bool = self.mask[d_idx, t_idx, :]
-        else:
-            active_bool = np.any(self.mask[d_idx, :, :], axis=0)
-        return self.symbols[active_bool].tolist()
+        return self.symbols[self.get_symbol_mask(day_or_idx, time=time)].tolist()
 
-    def get_symbol_mask(self, day: str, time: Optional[str] = None) -> np.ndarray:
+    def get_symbol_mask(self, day_or_idx: Union[str, int], time: Optional[str] = None) -> np.ndarray:
         """
         Retrieves a 1D boolean mask array aligned with `self.symbols` indicating inclusion.
-
-        Parameters:
-        - `day` (`str`): Target date string (`YYYY-MM-DD`).
-        - `time` (`str`, optional): Intraday time slot string (`HH:MM`). If omitted on 3D masks, returns mask of symbols active at any time during the day.
-
-        Returns:
-        - `np.ndarray`: 1D boolean NumPy array of shape `(N_symbols,)`.
         """
+        if isinstance(day_or_idx, (int, np.integer)):
+            idx = int(day_or_idx)
+            if idx < 0 or idx >= self.mask.shape[0]:
+                return np.zeros(len(self.symbols), dtype=bool)
+            if self.mask.ndim == 2:
+                return self.mask[idx, :]
+            return np.any(self.mask[idx, :, :], axis=0)
+
+        day = str(day_or_idx)[:10]
         if day not in self._day_to_idx:
             return np.zeros(len(self.symbols), dtype=bool)
-        d_idx = self._day_to_idx[day]
+
         if self.mask.ndim == 2:
-            return self.mask[d_idx, :]
-        elif time is not None and time in self._time_to_idx:
-            t_idx = self._time_to_idx[time]
-            return self.mask[d_idx, t_idx, :]
-        else:
-            return np.any(self.mask[d_idx, :, :], axis=0)
+            if self.times is not None and len(self.times) == self.mask.shape[0]:
+                if time is not None and (day, time) in self._dt_to_row:
+                    return self.mask[self._dt_to_row[(day, time)], :]
+                rows = self._day_to_rows.get(day, [])
+                return np.any(self.mask[rows, :], axis=0) if rows else np.zeros(len(self.symbols), dtype=bool)
+            return self.mask[self._day_to_idx[day], :]
 
-    def get_active_ident_set(self, day: str, time: Optional[str] = None) -> Set[str]:
-        """
-        Retrieves active symbols as a Python set for fast $O(1)$ membership testing.
+        d_idx = self._day_to_idx[day]
+        if time is not None and time in self._time_to_idx:
+            return self.mask[d_idx, self._time_to_idx[time], :]
+        return np.any(self.mask[d_idx, :, :], axis=0)
 
-        Parameters:
-        - `day` (`str`): Target date string (`YYYY-MM-DD`).
-        - `time` (`str`, optional): Intraday time slot string (`HH:MM`).
-
-        Returns:
-        - `set[str]`: Python set of active ticker symbol strings.
-        """
-        return set(self.get_active_symbols(day, time))
+    def get_active_ident_set(self, day_or_idx: Union[str, int], time: Optional[str] = None) -> Set[str]:
+        """Retrieves active symbols as a Python set for fast $O(1)$ membership testing."""
+        return set(self.get_active_symbols(day_or_idx, time))
 
     def __repr__(self) -> str:
         shape_str = f"shape={self.mask.shape}"
@@ -308,8 +295,8 @@ class DynamicFilter:
 
     ### Examples
     ```python
+    from logic.DataReader import db
     from logic.lib_dynamic_filters import DynamicFilter as DF, F
-    from logic.DataWindow import DataWindow
 
     # 1. Build a multi-tier dynamic filter
     filt = (
@@ -322,10 +309,10 @@ class DynamicFilter:
         .where(F('quote.askPrice') - F('quote.bidPrice') <= 0.08)
     )
 
-    # 2. Mount with DataWindow
-    with DataWindow(dynamic_filters=filt) as dw:
-        mask = dw.compute_universe_mask()
-        active_today = mask.get_active_symbols("2026-08-15")
+    # 2. Compile directly against a Panel
+    p = db.panel(['quote.mark', 'quote.askPrice', 'quote.bidPrice', 'quote.closePrice', 'fundamental.avg10DaysVolume', 'fundamental.peRatio'])
+    mask = filt.compile(p)
+    active_today = mask.get_active_symbols("2026-08-15")
     ```
     """
 
@@ -463,181 +450,159 @@ class DynamicFilter:
         df.intraday_lag = d.get("intraday_lag", "5m")
         return df
 
-    def compile(self, data_window: Any) -> UniverseMask:
+    def compile(self, panel: Any) -> UniverseMask:
         """
-        Compiles the filter rules into a vectorized UniverseMask against a mounted DataWindow.
+        Compiles the filter rules into a vectorized UniverseMask against a `Panel`.
 
         Parameters:
-        - `data_window` (`DataWindow`): Target DataWindow providing coordinates and underlying Zarr datasets.
+        - `panel` (`Panel`): Target `Panel` providing `(T, N)` aligned matrices.
 
         Returns:
-        - `UniverseMask`: Pre-computed UniverseMask containing 2D or 3D boolean arrays.
+        - `UniverseMask`: Pre-computed UniverseMask containing a `(T, N)` boolean array.
         """
-        return compile_dynamic_filter(self, data_window)
+        return compile_dynamic_filter(self, panel)
 
 
 # Convenient short alias
 DF = DynamicFilter
 
 
-def compile_dynamic_filter(filt: Union[DynamicFilter, Dict[str, Any]], dw: Any) -> UniverseMask:
+def _eval_panel_expr(expr_name: str, panel: Any) -> Optional[np.ndarray]:
+    """Evaluates a variable name or simple binary arithmetic expression (`+`, `-`, `*`, `/`) against a Panel."""
+    expr = str(expr_name).strip()
+    if expr in panel:
+        return np.asarray(panel[expr], dtype=np.float64)
+    if expr == "dollar_volume":
+        for a, b in (("quote.closePrice", "fundamental.avg10DaysVolume"), ("close", "volume"), ("quote.mark", "bar_volume_5m")):
+            if a in panel and b in panel:
+                return np.asarray(panel[a], dtype=np.float64) * np.asarray(panel[b], dtype=np.float64)
+        return None
+    for op_sym, fn in ((" - ", np.subtract), (" + ", np.add), (" * ", np.multiply), (" / ", np.divide)):
+        if op_sym in expr:
+            lhs, rhs = [p.strip() for p in expr.split(op_sym, 1)]
+            a = _eval_panel_expr(lhs, panel)
+            b = _eval_panel_expr(rhs, panel)
+            if a is not None and b is not None:
+                return fn(a, b)
+            return None
+    return None
+
+
+def _shift_lag_1d(arr: np.ndarray, days: List[str], is_intraday: bool) -> np.ndarray:
+    """Applies a 1-day backward lag across either daily rows or intraday day boundaries."""
+    out = np.full_like(arr, np.nan)
+    if arr.shape[0] <= 1:
+        return out
+    if not is_intraday:
+        out[1:, :] = arr[:-1, :]
+        return out
+    prev_day_vals = np.full((1, arr.shape[1]), np.nan, dtype=np.float64)
+    for t in range(arr.shape[0]):
+        if t > 0 and days[t] != days[t - 1]:
+            prev_day_vals = arr[t - 1 : t, :]
+        out[t, :] = prev_day_vals[0, :]
+    return out
+
+
+def _apply_op(mat: np.ndarray, op: str, val: Any) -> np.ndarray:
+    with np.errstate(invalid="ignore"):
+        if op == ">=":
+            m = mat >= val
+        elif op == "<=":
+            m = mat <= val
+        elif op == ">":
+            m = mat > val
+        elif op == "<":
+            m = mat < val
+        elif op == "==":
+            m = mat == val
+        elif op == "!=":
+            m = mat != val
+        elif op == "between":
+            low, high = val
+            m = (mat >= low) & (mat <= high)
+        else:
+            m = np.ones_like(mat, dtype=bool)
+    return np.nan_to_num(m, nan=False).astype(bool)
+
+
+def compile_dynamic_filter(filt: Union[DynamicFilter, Dict[str, Any]], panel: Any) -> UniverseMask:
     """
-    Compiles a DynamicFilter or dictionary AST into a vectorized 2D or 3D boolean UniverseMask.
-    
-    Applies SIMD tensor evaluations, handles percentage change and moving average transforms,
-    enforces temporal lag shifts (e.g. `lag='1d'` or pre-04:00 AM fundamental lookups), and evaluates
+    Compiles a DynamicFilter or dictionary AST into a vectorized 2D `(T, N)` boolean UniverseMask
+    directly over a `Panel`.
+
+    Applies SIMD NumPy evaluations, handles `pct_change` and `rolling_mean` transforms,
+    enforces temporal lag shifts (`lag='1d'` or `1`-bar intraday lag), and evaluates
     cross-sectional top-N rankings.
-
-    Parameters:
-    - `filt` (`DynamicFilter` or `dict`): DynamicFilter instance or JSON-compatible dictionary AST.
-    - `dw` (`DataWindow`): Target DataWindow instance.
-
-    Returns:
-    - `UniverseMask`: Vectorized boolean UniverseMask container.
     """
     if isinstance(filt, dict):
         filt = DynamicFilter.from_dict(filt)
 
-    ds = dw._ds
-    days = dw.available_days
-    symbols = dw.available_symbols
-    n_days = len(days)
-    n_syms = len(symbols)
+    days = [str(d)[:10] for d in getattr(panel, "days", [])]
+    symbols = list(getattr(panel, "idents", []))
+    times = [str(t) for t in panel.times] if getattr(panel, "times", None) is not None else None
+    n_t = len(panel.ts)
+    n_s = len(symbols)
+    is_intraday = times is not None
 
-    if n_days == 0 or n_syms == 0:
-        return UniverseMask(days=days, symbols=symbols, mask=np.zeros((n_days, n_syms), dtype=bool))
+    if n_t == 0 or n_s == 0:
+        return UniverseMask(days=days, symbols=symbols, mask=np.zeros((n_t, n_s), dtype=bool), times=times)
 
-    daily_mask = np.ones((n_days, n_syms), dtype=bool)
+    mask_2d = np.ones((n_t, n_s), dtype=bool)
 
-    if '1d' in ds and filt.daily_rules:
-        fvar_list = [str(f) for f in ds['1d'].fVar.values]
-        fvar_idx = {name: i for i, name in enumerate(fvar_list)}
-        
-        sub_1d = ds['1d'].sel(day=days, ident=symbols)
-        vals_1d = sub_1d.values
+    for rule in filt.daily_rules:
+        raw_matrix = _eval_panel_expr(rule.field.name, panel)
+        if raw_matrix is None:
+            continue
+        raw_matrix = raw_matrix.copy()
 
-        for rule in filt.daily_rules:
-            var = rule.field.name
-            if var not in fvar_idx:
-                continue
-
-            v_i = fvar_idx[var]
-            raw_matrix = vals_1d[:, :, v_i].copy()
-
-            if rule.field.transform == "pct_change":
-                w = rule.field.window
-                calc_matrix = np.full_like(raw_matrix, np.nan)
-                calc_matrix[w:, :] = (raw_matrix[w:, :] - raw_matrix[:-w, :]) / np.where(raw_matrix[:-w, :] != 0, raw_matrix[:-w, :], np.nan)
-            elif rule.field.transform == "rolling_mean":
-                w = rule.field.window
-                calc_matrix = np.full_like(raw_matrix, np.nan)
-                for d_i in range(w - 1, n_days):
-                    calc_matrix[d_i, :] = np.nanmean(raw_matrix[d_i - w + 1 : d_i + 1, :], axis=0)
-            else:
-                calc_matrix = raw_matrix
-
-            if rule.field.lag in ("1d", "1_day", "yesterday") or getattr(dw, "extend_fVar_lookback", False):
-                lagged_matrix = np.full_like(calc_matrix, np.nan)
-                lagged_matrix[1:, :] = calc_matrix[:-1, :]
-            else:
-                lagged_matrix = calc_matrix
-
-            if rule.op == ">=":
-                rule_mask = (lagged_matrix >= rule.val)
-            elif rule.op == "<=":
-                rule_mask = (lagged_matrix <= rule.val)
-            elif rule.op == ">":
-                rule_mask = (lagged_matrix > rule.val)
-            elif rule.op == "<":
-                rule_mask = (lagged_matrix < rule.val)
-            elif rule.op == "==":
-                rule_mask = (lagged_matrix == rule.val)
-            elif rule.op == "between":
-                low, high = rule.val
-                rule_mask = (lagged_matrix >= low) & (lagged_matrix <= high)
-            else:
-                rule_mask = np.ones((n_days, n_syms), dtype=bool)
-
-            rule_mask = np.nan_to_num(rule_mask, nan=False)
-            daily_mask &= rule_mask
-
-    if filt.top_n_rule and '1d' in ds:
-        n = filt.top_n_rule["n"]
-        by_var = filt.top_n_rule["by"]
-        
-        fvar_list = [str(f) for f in ds['1d'].fVar.values]
-        if by_var == "dollar_volume" or ("*" in by_var and "closePrice" in by_var and "avg10DaysVolume" in by_var):
-            if 'quote.closePrice' in fvar_list and 'fundamental.avg10DaysVolume' in fvar_list:
-                c_arr = ds['1d'].sel(day=days, ident=symbols, fVar='quote.closePrice').values
-                v_arr = ds['1d'].sel(day=days, ident=symbols, fVar='fundamental.avg10DaysVolume').values
-                metric_matrix = c_arr * v_arr
-            else:
-                metric_matrix = None
-        elif by_var in fvar_list:
-            metric_matrix = ds['1d'].sel(day=days, ident=symbols, fVar=by_var).values
+        if rule.field.transform == "pct_change":
+            w = int(rule.field.window)
+            calc_matrix = np.full_like(raw_matrix, np.nan)
+            if n_t > w:
+                denom = np.where(raw_matrix[:-w, :] != 0, raw_matrix[:-w, :], np.nan)
+                calc_matrix[w:, :] = (raw_matrix[w:, :] - raw_matrix[:-w, :]) / denom
+        elif rule.field.transform == "rolling_mean":
+            w = int(rule.field.window)
+            calc_matrix = np.full_like(raw_matrix, np.nan)
+            for t_i in range(max(0, w - 1), n_t):
+                with np.errstate(all="ignore"):
+                    calc_matrix[t_i, :] = np.nanmean(raw_matrix[t_i - w + 1 : t_i + 1, :], axis=0)
         else:
-            metric_matrix = None
+            calc_matrix = raw_matrix
 
+        if rule.field.lag in ("1d", "1_day", "yesterday"):
+            lagged_matrix = _shift_lag_1d(calc_matrix, days, is_intraday=is_intraday)
+        else:
+            lagged_matrix = calc_matrix
+
+        mask_2d &= _apply_op(lagged_matrix, rule.op, rule.val)
+
+    if filt.top_n_rule:
+        n = int(filt.top_n_rule["n"])
+        by_var = filt.top_n_rule["by"]
+        metric_matrix = _eval_panel_expr(by_var, panel)
         if metric_matrix is not None:
-            if filt.top_n_rule.get("lag") in ("1d", "1_day") or getattr(dw, "extend_fVar_lookback", False):
-                lagged_metric = np.full_like(metric_matrix, np.nan)
-                lagged_metric[1:, :] = metric_matrix[:-1, :]
+            if filt.top_n_rule.get("lag") in ("1d", "1_day", "yesterday"):
+                lagged_metric = _shift_lag_1d(metric_matrix, days, is_intraday=is_intraday)
             else:
                 lagged_metric = metric_matrix
 
-            for d in range(n_days):
-                row = lagged_metric[d, :]
-                valid_idx = np.where(daily_mask[d, :] & ~np.isnan(row))[0]
+            for t in range(n_t):
+                row = lagged_metric[t, :]
+                valid_idx = np.where(mask_2d[t, :] & ~np.isnan(row))[0]
                 if len(valid_idx) > n:
                     sorted_valid = valid_idx[np.argsort(-row[valid_idx])]
-                    daily_mask[d, :] = False
-                    daily_mask[d, sorted_valid[:n]] = True
+                    mask_2d[t, :] = False
+                    mask_2d[t, sorted_valid[:n]] = True
 
-    if filt.intraday_rules and '5m' in ds:
-        times = dw.available_times
-        n_times = len(times)
-        intraday_mask = np.repeat(daily_mask[:, np.newaxis, :], n_times, axis=1)
+    for rule in filt.intraday_rules:
+        calc_arr = _eval_panel_expr(rule.field.name, panel)
+        if calc_arr is None:
+            continue
+        lagged_arr = np.full_like(calc_arr, np.nan)
+        if n_t > 1:
+            lagged_arr[1:, :] = calc_arr[:-1, :]
+        mask_2d &= _apply_op(lagged_arr, rule.op, rule.val)
 
-        sub_5m = ds['5m'].sel(day=days, time=times, ident=symbols)
-        qvar_list = [str(q) for q in sub_5m.qVar.values]
-        qvar_idx = {name: i for i, name in enumerate(qvar_list)}
-        vals_5m = sub_5m.values
-
-        for rule in filt.intraday_rules:
-            expr_name = rule.field.name
-            if "-" in expr_name:
-                parts = [p.strip() for p in expr_name.split("-")]
-                if len(parts) == 2 and parts[0] in qvar_idx and parts[1] in qvar_idx:
-                    arr1 = vals_5m[:, :, :, qvar_idx[parts[0]]]
-                    arr2 = vals_5m[:, :, :, qvar_idx[parts[1]]]
-                    calc_arr = arr1 - arr2
-                else:
-                    continue
-            elif expr_name in qvar_idx:
-                calc_arr = vals_5m[:, :, :, qvar_idx[expr_name]]
-            else:
-                continue
-
-            lagged_arr = np.full_like(calc_arr, np.nan)
-            lagged_arr[:, 1:, :] = calc_arr[:, :-1, :]
-            lagged_arr[1:, 0, :] = calc_arr[:-1, -1, :]
-
-            if rule.op == "<=":
-                i_rule_mask = (lagged_arr <= rule.val)
-            elif rule.op == ">=":
-                i_rule_mask = (lagged_arr >= rule.val)
-            elif rule.op == "<":
-                i_rule_mask = (lagged_arr < rule.val)
-            elif rule.op == ">":
-                i_rule_mask = (lagged_arr > rule.val)
-            elif rule.op == "==":
-                i_rule_mask = (lagged_arr == rule.val)
-            else:
-                i_rule_mask = np.ones_like(lagged_arr, dtype=bool)
-
-            i_rule_mask = np.nan_to_num(i_rule_mask, nan=False)
-            intraday_mask &= i_rule_mask
-
-        return UniverseMask(days=days, symbols=symbols, mask=intraday_mask, times=times)
-
-    return UniverseMask(days=days, symbols=symbols, mask=daily_mask)
+    return UniverseMask(days=days, symbols=symbols, mask=mask_2d, times=times)

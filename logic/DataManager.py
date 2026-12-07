@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, time, date
 from logic.lib_time import *
 from logic.UniverseManager import UniverseManager as UM
 from logic import lib_parquet as ps
-from logic.DataCatalog import DataCatalog
+from logic.DataReader import DataReader
 
 
 class DataManager:
@@ -425,7 +425,7 @@ class DataManager:
         except Exception as e:
             print(f"Warning updating 1d bar store for {day}: {e}")
 
-        cat = DataCatalog(DataManager.data_path)
+        cat = DataReader(DataManager.data_path)
         return {
             'success': bool(res.get('success')),
             'symbols_written': int(res.get('symbols_written', 0)),
@@ -499,7 +499,7 @@ class DataManager:
                     if s_dir.name < today_str or datetime.now().strftime('%H:%M') >= '23:35':
                         ps.compact_day(s_dir.name, data_path=DataManager.data_path)
 
-        cat = DataCatalog(DataManager.data_path)
+        cat = DataReader(DataManager.data_path)
         days = cat.available_days()
         idents = cat.available_idents()
         return {
@@ -537,8 +537,18 @@ class DataManager:
                 shutil.copytree(src, backup_path / sub)
 
     @staticmethod
+    def available_days(freq: str = '5m', start: str | None = None, end: str | None = None) -> list[str]:
+        """Returns sorted available date strings (`YYYY-MM-DD`) for `'5m'` or `'1d'` store."""
+        return DataReader(DataManager.data_path).available_days(freq=freq, start=start, end=end)
+
+    @staticmethod
+    def available_idents(start: str | None = None, end: str | None = None, asset_type: str = 'all') -> list[str]:
+        """Returns sorted available ticker symbols filtered by date span and `asset_type`."""
+        return DataReader(DataManager.data_path).available_idents(start=start, end=end, asset_type=asset_type)
+
+    @staticmethod
     def return_db_stats() -> dict | None:
-        cat = DataCatalog(DataManager.data_path)
+        cat = DataReader(DataManager.data_path)
         if not cat.has_parquet_data():
             return None
         days = cat.available_days()
@@ -636,7 +646,7 @@ class DataManager:
         recovers corporate actions and missed SEC EDGAR filings across the gap, and optionally recovers
         5-minute intraday bars via Schwab's 6.5-month 5m price_history endpoint.
         """
-        cat = DataCatalog(DataManager.data_path)
+        cat = DataReader(DataManager.data_path)
         existing_days = set(cat.available_days())
         current_date = datetime.now().date()
         first_curr = current_date.replace(day=1)

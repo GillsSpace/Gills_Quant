@@ -2,7 +2,7 @@ from flask import Blueprint, jsonify, request
 import polars as pl
 
 from logic.DataManager import DataManager
-from logic.DataCatalog import DataCatalog
+from logic.DataReader import DataReader
 from logic.lib_clients import (
     get_schwab_auth_url,
     get_schwab_token_status,
@@ -16,7 +16,7 @@ bp = Blueprint('api', __name__, url_prefix='/api')
 @bp.route('/get-last-pull', methods=['GET'])
 def get_last_pull():
     try:
-        cat = DataCatalog(DataManager.data_path)
+        cat = DataReader(DataManager.data_path)
         snap = cat.latest_snapshot()
         if snap is None or snap.is_empty():
             return {"status": "error", "message": "No data found in Lakehouse"}, 404
@@ -30,7 +30,7 @@ def get_last_pull():
 @bp.route('/get-filtered-data', methods=['GET', 'POST'])
 def get_filtered_data():
     try:
-        cat = DataCatalog(DataManager.data_path)
+        cat = DataReader(DataManager.data_path)
         params = (request.get_json(silent=True) or {}) if request.method == 'POST' else request.args
 
         def _parse(keys):

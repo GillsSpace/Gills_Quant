@@ -3,7 +3,7 @@ Unit tests for Gills Quant Strategy Framework:
   - BaseStrategy abstract class and DataContext interface
   - Canonical TradingDataClasses (TargetPosition, StrategyOutput, PortfolioState, PositionSnapshot)
   - Concrete alpha models (MeanReversionStrategy, OpeningRangeBreakoutStrategy, EDGARCatalystDriftStrategy)
-  - High-Throughput Zarr Backtester (Backtester / ZarrBacktestEngine)
+  - High-Throughput Panel Backtester (Backtester)
 """
 
 import sys
@@ -37,7 +37,8 @@ from strategies.TradingDataClasses import (
     TearSheetMetrics,
     TimeHorizon,
 )
-from strategies.Backtester import Backtester, TearSheetAnalytics, ZarrIndexMap, ZarrDataArrayView
+from logic.DataReader import Panel
+from strategies.Backtester import BacktestDataContext, Backtester, TearSheetAnalytics
 from strategies.implementations.MeanReversionStrategy import MeanReversionStrategy
 from strategies.implementations.OpeningRangeBreakoutStrategy import OpeningRangeBreakoutStrategy
 from strategies.implementations.EDGARCatalystDriftStrategy import EDGARCatalystDriftStrategy
@@ -188,34 +189,50 @@ class TestStrategyFramework(unittest.TestCase):
         self.assertEqual(output_flat.positions[0].target_value, 0.0)
         self.assertEqual(output_flat.positions[0].urgency, OrderUrgency.URGENT)
 
-    def test_05_backtester_array_view_execution(self):
-        """Test high-throughput Backtester execution across in-memory tensors."""
-        days = ["2026-08-14", "2026-08-15"]
-        times = ["09:30", "09:35", "09:40", "09:45", "09:50", "09:55", "10:00"]
+    def test_05_backtester_panel_execution(self):
+        """Test high-throughput Backtester execution across an in-memory Panel."""
+        days_list = ["2026-08-14", "2026-08-15"]
+        times_list = ["09:30", "09:35", "09:40", "09:45", "09:50", "09:55", "10:00"]
         idents = ["AAPL", "MSFT"]
-        qvars = ["quote.mark", "quote.bidPrice", "quote.askPrice", "quote.totalVolume", "quote.highPrice", "quote.lowPrice", "quote.openPrice", "quote.lastPrice", "reference.htbRate"]
-        fvars = ["fundamental.avg10DaysVolume"]
 
-        idx_map = ZarrIndexMap(days, times, idents, qvars, fvars)
+        ts_arr = np.array([f"{d}T{t}:00" for d in days_list for t in times_list])
+        days_arr = np.array([d for d in days_list for _ in times_list])
+        times_arr = np.array([t for _ in days_list for t in times_list])
+        n_t, n_s = len(ts_arr), len(idents)
 
-        arr_5m = np.zeros((len(days), len(times), len(idents), len(qvars)), dtype=np.float64)
-        # Populate mark prices
-        for d in range(len(days)):
-            for t in range(len(times)):
-                arr_5m[d, t, 0, 0] = 50.0 + (t * 0.1)  # AAPL mark
-                arr_5m[d, t, 0, 1] = 49.98 + (t * 0.1) # AAPL bid
-                arr_5m[d, t, 0, 2] = 50.02 + (t * 0.1) # AAPL ask
-                arr_5m[d, t, 0, 3] = 10000.0           # AAPL volume
-                arr_5m[d, t, 1, 0] = 60.0              # MSFT mark
-                arr_5m[d, t, 1, 1] = 59.98
-                arr_5m[d, t, 1, 2] = 60.02
-                arr_5m[d, t, 1, 3] = 15000.0
+        mark = np.zeros((n_t, n_s), dtype=np.float64)
+        bid = np.zeros((n_t, n_s), dtype=np.float64)
+        ask = np.zeros((n_t, n_s), dtype=np.float64)
+        vol = np.zeros((n_t, n_s), dtype=np.float64)
+        for idx in range(n_t):
+            step_in_day = idx % len(times_list)
+            mark[idx, 0] = 50.0 + (step_in_day * 0.1)
+            bid[idx, 0] = 49.98 + (step_in_day * 0.1)
+            ask[idx, 0] = 50.02 + (step_in_day * 0.1)
+            vol[idx, 0] = 10000.0
+            mark[idx, 1] = 60.0
+            bid[idx, 1] = 59.98
+            ask[idx, 1] = 60.02
+            vol[idx, 1] = 15000.0
 
-        arr_1d = np.zeros((len(days), len(idents), len(fvars)), dtype=np.float64)
+        panel = Panel(
+            arrays={
+                "quote.mark": mark,
+                "quote.bidPrice": bid,
+                "quote.askPrice": ask,
+                "quote.totalVolume": vol,
+                "fundamental.avg10DaysVolume": np.full((n_t, n_s), 1_000_000.0),
+            },
+            ts=ts_arr,
+            idents=idents,
+            days=days_arr,
+            times=times_arr,
+        )
 
         class DummyBuyStrategy(BaseStrategy):
             def predict(self, ctx, portfolio=None):
-                # Always target 10% AAPL
+                hist = ctx.get_history(symbols=["AAPL"], window=2, cadence="5m")
+                self.assert_hist_ok = hist.height <= 2
                 return StrategyOutput(
                     timestamp=ctx.current_timestamp,
                     strategy_name=self.name,
@@ -225,14 +242,13 @@ class TestStrategyFramework(unittest.TestCase):
         dummy_strat = DummyBuyStrategy(name="DummyStrat", symbols=["AAPL", "MSFT"])
         config = BacktestConfig(initial_capital=2500.0, integer_shares_only=True)
 
-        backtester = Backtester(strategy=dummy_strat, config=config)
-        backtester.load_arrays(idx_map, arr_5m, arr_1d)
-
-        metrics, df_eq, df_trades = backtester.run(regular_hours_only=False)
+        backtester = Backtester(strategy=dummy_strat, panel=panel, config=config)
+        metrics, df_eq, df_trades = backtester.run(rth=False)
 
         self.assertIsInstance(metrics, TearSheetMetrics)
-        self.assertEqual(len(df_eq), len(days) * len(times))
+        self.assertEqual(len(df_eq), n_t)
         self.assertGreater(len(df_trades), 0)
+        self.assertTrue(getattr(dummy_strat, "assert_hist_ok", False))
         formatted_sheet = TearSheetAnalytics.format_tear_sheet(metrics, "DummyStrat")
         self.assertIn("GILLS QUANT ENGINE", formatted_sheet)
 

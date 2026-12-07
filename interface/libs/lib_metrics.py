@@ -5,7 +5,7 @@ from pathlib import Path
 import polars as pl
 
 from logic.DataManager import DataManager
-from logic.DataCatalog import DataCatalog
+from logic.DataReader import DataReader
 
 DAILY_METRICS_CACHE_FILE = Path(__file__).resolve().parent.parent / 'cache' / 'daily_metrics.parquet'
 DISPLAY_WINDOW_DAYS = 180  # Telemetry chart display window (all months are retained permanently)
@@ -16,7 +16,7 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
     Computes and caches per-day Lakehouse telemetry strictly inside `interface/cache/daily_metrics.parquet`
     (keeping `data/` 100% free of dashboard cache files).
     """
-    cat = DataCatalog(DataManager.data_path)
+    cat = DataReader(DataManager.data_path)
     all_days = cat.available_days()
     if not all_days:
         return {}
@@ -112,7 +112,7 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
 
 def get_parquet_database_info() -> dict | None:
     """Fast Database Explorer metrics backed by `interface/cache/daily_metrics.parquet`."""
-    cat = DataCatalog(DataManager.data_path)
+    cat = DataReader(DataManager.data_path)
     if not cat.has_parquet_data():
         return None
 

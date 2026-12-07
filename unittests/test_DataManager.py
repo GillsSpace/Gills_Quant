@@ -20,7 +20,7 @@ if str(root_path) not in sys.path:
 from logic.DataManager import DataManager
 from logic.UniverseManager import UniverseManager as UM
 from logic import lib_parquet as ps
-from logic.DataCatalog import DataCatalog
+from logic.DataReader import DataReader
 from logic.lib_edgar import (
     extract_all_sec_filings,
     extract_point_in_time_sec_fundamentals,
@@ -63,7 +63,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.mock_update_status = self.update_status_patcher.start()
 
         self.dm = DataManager()
-        self.cat = DataCatalog(DataManager.data_path)
+        self.cat = DataReader(DataManager.data_path)
 
     def tearDown(self):
         self.gen_csv_patcher.stop()
@@ -177,13 +177,15 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertTrue((m_dir / "quotes_5m.parquet").exists())
         self.assertTrue((m_dir / "SHA256SUMS").exists())
 
-        # Verify db.wide().values & db.panel()["quote.mark"] ergonomics
-        w = self.cat.wide("quote.mark", start="2026-08-14", end="2026-08-14", adjust=False)
-        self.assertEqual(w.values.shape, (2, 2))
+        # Verify Panel ergonomics (.to_polars(), .to_pandas(), .to_numpy(), .to_xarray(), .slice_window())
         p = self.cat.panel(["quote.mark", "bar_volume_5m"], start="2026-08-14", end="2026-08-14", adjust=False)
         self.assertEqual(p["quote.mark"].shape, (2, 2))
+        self.assertEqual(p.to_polars("quote.mark").shape, (2, 3))
+        self.assertEqual(p.to_pandas("quote.mark").shape, (2, 2))
+        self.assertEqual(p.slice_window(end_idx=1, lookback=1, var="quote.mark").shape, (1, 2))
         xr_ds = p.to_xarray()
         self.assertIn("quote.mark", xr_ds.data_vars)
+        xr_ds.close()
 
     # -------------------------------------------------------------------------
     # 3. Lossless Fundamentals, Unseen Categories & Corporate Actions
@@ -279,6 +281,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertEqual(p1d["close"].shape, (3, 1))
         self.assertAlmostEqual(float(p1d["close"][0, 0]), 91.12, places=2)
         self.assertAlmostEqual(float(p1d["close"][2, 0]), 350.95, places=2)
+        self.assertEqual(DataManager.available_days("1d"), ["2006-12-04", "2026-12-01", "2026-12-02"])
 
     # -------------------------------------------------------------------------
     # 5. SEC EDGAR YTD vs Quarterly Separation & Self-Contained Monthly Slice
@@ -335,15 +338,16 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     # 6. Backup, Stats & Legacy Xarray Compatibility
     # -------------------------------------------------------------------------
     @patch("logic.DataManager.UM.return_universe_list", return_value=["SYM00000", "SYM00001"])
-    def test_gen_test_db_stats_backup_and_xarray_bridge(self, mock_univ):
+    def test_gen_test_db_stats_backup_and_panel_xarray(self, mock_univ):
         DataManager.gen_test_db(num_days=3, num_idents=2, start_date="2026-11-10", num_full_nan_idents=0, random_day_skips=False)
         stats = DataManager.return_db_stats()
         self.assertEqual(stats["num_days"], 3)
         self.assertEqual(stats["num_idents"], 2)
+        self.assertEqual(len(DataManager.available_days("5m")), 3)
 
-        ds_compat = self.cat.to_legacy_xarray(start="2026-11-10", end="2026-11-12")
-        self.assertIsNotNone(ds_compat)
-        self.assertIn("5m", ds_compat.data_vars)
+        p_5m = self.cat.panel(["quote.mark"], start="2026-11-10", end="2026-11-12", rth=False, adjust=False)
+        ds_compat = p_5m.to_xarray()
+        self.assertIn("quote.mark", ds_compat.data_vars)
         ds_compat.close()
 
         DataManager.create_backup()

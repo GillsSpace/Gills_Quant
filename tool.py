@@ -89,8 +89,8 @@ if __name__ == "__main__":
             else:
                 overwrite = input("Overwrite existing monthly archives? (y/N) ").strip().lower() in ['y', 'yes']
                 dm = DM()
-                from logic.DataCatalog import DataCatalog
-                days_all = DataCatalog(DM.data_path).available_days()
+                from logic.DataReader import DataReader
+                days_all = DataReader(DM.data_path).available_days()
                 months = sorted({d[:7] for d in days_all})
                 for month_ym in months:
                     print(f"    Compacting month: {month_ym}")

@@ -1,5 +1,5 @@
 site_name: "Gills Quant Engine (@ Gill-01)"
-site_description: "Unified Parquet Lakehouse, Point-in-Time SEC EDGAR Engine, Rolling DataWindow Backtester, and Live Execution Documentation"
+site_description: "Unified Parquet Lakehouse, Point-in-Time SEC EDGAR Engine, Panel Backtester, and Live Execution Documentation"
 docs_dir: docs
 site_dir: interface/cache/docs_site
 use_directory_urls: true
@@ -84,23 +84,30 @@ nav:
       - Data Inspection & Parameter Guide: Data_Guide_and_Reference.ipynb
       - Strategy Backtest Walkthrough: Backtest_Walkthrough.ipynb
   - Architecture & Operations:
+      - Global Design Decisions (GDD): GDD.md
       - Lakehouse & Cron Architecture: PROJECT_GUIDE.md
       - Strategy & Execution Framework: strategies_architecture.md
       - Web Portal & REST API: web_portal.md
   - API Reference:
-      - Data Drivers (logic/):
-          - DataCatalog & Panel: api/data_catalog.md
-          - DataWindow Engine: api/data_window.md
-          - DataManager Lifecycle: api/data_manager.md
-          - UniverseManager Scanner: api/universe_manager.md
+      - Data Classes (logic/):
+          - DataReader & Panel: api/data_reader.md
+          - DataManager: api/data_manager.md
+          - UniverseManager: api/universe_manager.md
       - Domain Libraries (logic/lib_*):
-          - Parquet Lakehouse (lib_parquet): api/lib_parquet.md
-          - SEC EDGAR PIT Engine (lib_edgar): api/lib_edgar.md
-          - Dynamic Universe Filters (lib_dynamic_filters): api/lib_dynamic_filters.md
-          - Adjustments & Plotting: api/lib_analytics.md
-          - Clients, Files, Time & Alerts: api/lib_infra.md
-      - Strategies & Execution (strategies/):
-          - StrategiesBase & DataClasses: api/strategies_base.md
-          - Backtester & TearSheets: api/backtester.md
-          - Execution, LiveLoop & Paper Runner: api/execution.md
-          - Alpha Strategy Models: api/implementations.md
+          - lib_parquet: api/lib_parquet.md
+          - lib_edgar: api/lib_edgar.md
+          - lib_dynamic_filters: api/lib_dynamic_filters.md
+          - lib_plots: api/lib_plots.md
+          - lib_clients: api/lib_clients.md
+          - lib_files: api/lib_files.md
+          - lib_time: api/lib_time.md
+          - lib_notifications: api/lib_notifications.md
+      - Strategy & Execution Classes (strategies/):
+          - StrategiesBase & DataContext: api/strategies_base.md
+          - TradingDataClasses & Enums: api/trading_dataclasses.md
+          - Backtester & TearSheetAnalytics: api/backtester.md
+          - ExecutionBridge: api/execution_bridge.md
+          - LiveExecutionLoop: api/live_execution_loop.md
+          - StrategyLedger: api/strategy_ledger.md
+          - Paper Runner: api/paper_runner.md
+          - Alpha Strategy Implementations: api/implementations.md

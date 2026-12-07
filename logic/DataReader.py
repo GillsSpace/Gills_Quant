@@ -1,11 +1,11 @@
 """
-Gills Quant Engine (@ Gill-01) — DataCatalog & Vectorized Panel Reader
-File: logic/DataCatalog.py
+Gills Quant Engine (@ Gill-01) — DataReader & Vectorized Panel Reader
+File: logic/DataReader.py
 
-Provides ergonomic, sub-second columnar access (`db.quotes`, `db.wide`, `db.panel`,
-`db.panel_1d`, `db.latest_snapshot`, `db.fetch_daily_live`, `p.to_xarray()`) across
+Provides ergonomic, sub-second columnar access (`db.quotes`, `db.bars_1d`, `db.panel`,
+`db.panel_1d`, `db.latest_snapshot`, `db.fetch_daily_live`, `Panel.to_polars()`) across
 live 5m staging ticks, self-contained monthly Parquet folders, and the 20-year
-daily + 18-year PIT SEC EDGAR history store.
+daily + 18-year PIT SEC EDGAR history store (`data/historic_daily/`).
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from typing import Any, Iterable, Literal, Sequence
 import numpy as np
 import pandas as pd
 import polars as pl
-import xarray as xr
 
 from logic.lib_parquet import (
     DEFAULT_DATA_PATH,
@@ -52,54 +51,6 @@ CORP_FVAR_SET = {'corporate.splitRatio', 'corporate.divAmount'}
 UNIVERSE_META_COLS = {'sector', 'industry', 'type', 'exchange', 'market_cap_basic', 'average_volume_30d_calc'}
 
 
-class WideMatrix:
-    """
-    2D Wide Matrix wrapper (`timestamps x symbols`) combining Polars speed with `.values` NumPy ergonomics.
-    """
-
-    def __init__(self, df: pl.DataFrame, index_col: str = 'ts'):
-        self.df = df
-        self.index_col = index_col
-
-    @property
-    def idents(self) -> list[str]:
-        return [c for c in self.df.columns if c != self.index_col]
-
-    @property
-    def ts(self) -> np.ndarray:
-        return self.df[self.index_col].to_numpy() if self.index_col in self.df.columns else np.array([])
-
-    @property
-    def index(self) -> pl.Series:
-        return self.df[self.index_col] if self.index_col in self.df.columns else pl.Series(self.index_col, [])
-
-    @property
-    def values(self) -> np.ndarray:
-        cols = self.idents
-        if not cols:
-            return np.empty((len(self.df), 0), dtype=np.float64)
-        return self.df.select(cols).to_numpy()
-
-    @property
-    def shape(self) -> tuple[int, int]:
-        return (len(self.df), len(self.idents))
-
-    def to_numpy(self) -> np.ndarray:
-        return self.values
-
-    def to_polars(self) -> pl.DataFrame:
-        return self.df
-
-    def to_pandas(self) -> pd.DataFrame:
-        pdf = self.df.to_pandas()
-        if self.index_col in pdf.columns:
-            pdf = pdf.set_index(self.index_col)
-        return pdf
-
-    def __repr__(self) -> str:
-        return f"WideMatrix(shape={self.shape}, index='{self.index_col}', DataFrame=\n{self.df})"
-
-
 class Panel:
     """
     Aligned multi-variable 2D matrix collection (`p["quote.mark"] -> (T, N) np.ndarray`).
@@ -127,24 +78,46 @@ class Panel:
     def shape(self) -> tuple[int, int]:
         return (len(self.ts), len(self.idents))
 
+    def _resolve_var(self, var: str | None = None) -> str:
+        if var is not None:
+            if var not in self._arrays:
+                raise KeyError(f"Variable '{var}' not in Panel (available: {self.vars}).")
+            return var
+        if len(self._arrays) == 1:
+            return next(iter(self._arrays))
+        raise ValueError(f"Panel holds multiple variables {self.vars}; specify `var=...`.")
+
     def __getitem__(self, var: str) -> np.ndarray:
         return self._arrays[var]
 
     def __contains__(self, var: str) -> bool:
         return var in self._arrays
 
-    def to_polars(self, var: str) -> pl.DataFrame:
-        arr = self._arrays[var]
+    def to_numpy(self, var: str | None = None) -> np.ndarray:
+        return self._arrays[self._resolve_var(var)]
+
+    def slice_window(self, end_idx: int, lookback: int | None = None, var: str | None = None) -> np.ndarray:
+        """Zero-copy NumPy slice `arr[start : end_idx + 1]` strictly enforcing `<= end_idx`."""
+        arr = self._arrays[self._resolve_var(var)]
+        if end_idx < 0 or arr.shape[0] == 0:
+            return arr[:0]
+        stop = min(end_idx + 1, arr.shape[0])
+        start = max(0, stop - int(lookback)) if lookback is not None else 0
+        return arr[start:stop]
+
+    def to_polars(self, var: str | None = None) -> pl.DataFrame:
+        arr = self._arrays[self._resolve_var(var)]
         idx_name = 'ts' if self.times is not None else 'day'
         data: dict[str, Any] = {idx_name: self.ts}
         for j, sym in enumerate(self.idents):
             data[sym] = arr[:, j]
         return pl.DataFrame(data)
 
-    def to_pandas(self, var: str) -> pd.DataFrame:
-        return pd.DataFrame(self._arrays[var], index=self.ts, columns=self.idents)
+    def to_pandas(self, var: str | None = None) -> pd.DataFrame:
+        return pd.DataFrame(self._arrays[self._resolve_var(var)], index=self.ts, columns=self.idents)
 
-    def to_xarray(self) -> xr.Dataset:
+    def to_xarray(self):
+        import xarray as xr
         coord_name = 'ts' if self.times is not None else 'day'
         data_vars = {k: ([coord_name, 'ident'], v) for k, v in self._arrays.items()}
         coords: dict[str, Any] = {coord_name: self.ts, 'ident': self.idents}
@@ -157,9 +130,9 @@ class Panel:
         return f"Panel(T={len(self.ts)}, N={len(self.idents)}, vars={self.vars})"
 
 
-class DataCatalog:
+class DataReader:
     """
-    Unified lazy/columnar reader over staging/, months/YYYY-MM/, and historic_daily/.
+    Unified lazy/columnar Parquet Lakehouse reader over staging/, months/YYYY-MM/, and historic_daily/.
     """
 
     def __init__(self, data_path: str | Path | None = None):
@@ -256,9 +229,30 @@ class DataCatalog:
             sources.append(('staging_dir', staging_days[dv], None))
         return sources
 
-    def available_days(self, start: str | None = None, end: str | None = None) -> list[str]:
+    def available_days(
+        self,
+        freq: Literal['5m', '1d'] = '5m',
+        start: str | None = None,
+        end: str | None = None,
+    ) -> list[str]:
+        f_norm = str(freq).lower().strip()
+        if f_norm not in ('5m', '1d'):
+            raise ValueError(f"Unsupported freq '{freq}' for available_days(). Expected '5m' or '1d'.")
         s_dt = date.fromisoformat(start[:10]) if start else None
         e_dt = date.fromisoformat(end[:10]) if end else None
+        p = self.paths()
+
+        if f_norm == '1d':
+            bars_file = p['historic_daily'] / 'bars_1d.parquet'
+            if not bars_file.exists():
+                return []
+            lf = pl.scan_parquet(bars_file).select('day').unique()
+            if s_dt:
+                lf = lf.filter(pl.col('day') >= s_dt)
+            if e_dt:
+                lf = lf.filter(pl.col('day') <= e_dt)
+            return sorted(d.strftime('%Y-%m-%d') for d in lf.collect()['day'].to_list() if d is not None)
+
         days_found: set[str] = set()
         for kind, path, excl in self._resolve_5m_sources(s_dt, e_dt):
             if kind == 'staging_dir':
@@ -276,7 +270,6 @@ class DataCatalog:
                         continue
                     days_found.add(d_val.strftime('%Y-%m-%d'))
         # Also include any days present in fundamentals_1d.parquet
-        p = self.paths()
         if p['months'].exists():
             for f_path in sorted(p['months'].glob('*/fundamentals_1d.parquet')):
                 lf = pl.scan_parquet(f_path).select('day').unique()
@@ -752,38 +745,8 @@ class DataCatalog:
         return price_mult, vol_mult
 
     # ------------------------------------------------------------------
-    # High-Level Research Syntax: db.wide() & db.panel() & db.panel_1d()
+    # High-Level Research Syntax: db.panel() & db.panel_1d()
     # ------------------------------------------------------------------
-    def wide(
-        self,
-        var: str,
-        start: str | None = None,
-        end: str | None = None,
-        idents: Sequence[str] | None = None,
-        freq: str = '5m',
-        rth: bool = True,
-        start_time: str | None = None,
-        end_time: str | None = None,
-        adjust: bool = True,
-        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
-        as_of_day: str | None = None,
-    ) -> WideMatrix:
-        p = self.panel(
-            vars=[var],
-            start=start,
-            end=end,
-            idents=idents,
-            freq=freq,
-            rth=rth,
-            start_time=start_time,
-            end_time=end_time,
-            adjust=adjust,
-            asset_type=asset_type,
-            as_of_day=as_of_day,
-        )
-        idx_col = 'ts' if p.times is not None else 'day'
-        return WideMatrix(p.to_polars(var), index_col=idx_col)
-
     def panel(
         self,
         vars: str | Sequence[str],
@@ -1088,174 +1051,6 @@ class DataCatalog:
         ]
         return unadjust_schwab_daily_candles(candles, symbol=symbol, splits=splits)
 
-    def to_legacy_xarray(
-        self,
-        start: str | None = None,
-        end: str | None = None,
-        idents: Sequence[str] | None = None,
-        qvars: Sequence[str] | None = None,
-        fvars: Sequence[str] | None = None,
-    ) -> xr.Dataset | None:
-        """
-        Builds an xarray.Dataset with legacy ('day', 'time', 'ident', 'qVar') and ('day', 'ident', 'fVar')
-        layout directly from column-pruned Parquet files for backward compatibility with DataWindow / plots.
-        """
-        from logic.DataManager import DataManager
-        from logic.lib_time import return_time_str_range
 
-        days = self.available_days(start=start, end=end)
-        if not days:
-            return None
-        target_idents = sorted(idents) if idents is not None else self.available_idents(start=days[0], end=days[-1])
-        if not target_idents:
-            return None
-
-        q_list = list(qvars) if qvars is not None else list(DataManager.quote_fields)
-        f_list = list(fvars) if fvars is not None else list(DataManager.fundamental_fields)
-        times = return_time_str_range('00:00', '23:55')
-
-        n_d, n_t, n_i, n_q, n_f = len(days), len(times), len(target_idents), len(q_list), len(f_list)
-        arr_1d = np.full((n_d, n_i, n_f), np.nan, dtype=np.float64)
-
-        d_to_i = {d: idx for idx, d in enumerate(days)}
-        t_to_i = {t: idx for idx, t in enumerate(times)}
-        s_to_i = {s: idx for idx, s in enumerate(target_idents)}
-        status_cats = list(DataManager.quote_securityStatus_dtype.categories)
-        status_map = {cat: float(idx) for idx, cat in enumerate(status_cats)}
-
-        def _fill_day_5m(day_str: str) -> np.ndarray:
-            out_day = np.full((n_t, n_i, n_q), np.nan, dtype=np.float64)
-            dq = self.quotes(vars=q_list, ident=target_idents, start=day_str, end=day_str)
-            if dq.is_empty():
-                return out_day
-            dq = dq.filter(pl.col('time').is_in(times) & pl.col('ident').is_in(target_idents))
-            if dq.is_empty():
-                return out_day
-            ti_d = np.array([t_to_i[t] for t in dq['time'].to_list()], dtype=np.int64)
-            si_d = np.array([s_to_i[s] for s in dq['ident'].to_list()], dtype=np.int64)
-            for qi_d, qname_d in enumerate(q_list):
-                if qname_d not in dq.columns:
-                    continue
-                if qname_d == 'quote.securityStatus' and dq[qname_d].dtype == pl.Utf8:
-                    vals_d = dq[qname_d].replace_strict(status_map, default=np.nan).to_numpy()
-                else:
-                    vals_d = dq[qname_d].cast(pl.Float64, strict=False).to_numpy()
-                out_day[ti_d, si_d, qi_d] = vals_d
-            return out_day
-
-        if n_d * n_t * n_i * n_q > 12_000_000:
-            import dask.array as da
-            from dask import delayed
-            day_blocks = [
-                da.from_delayed(delayed(_fill_day_5m)(d_str), shape=(n_t, n_i, n_q), dtype=np.float64)
-                for d_str in days
-            ]
-            arr_5m: Any = da.stack(day_blocks, axis=0)
-        else:
-            arr_5m = np.full((n_d, n_t, n_i, n_q), np.nan, dtype=np.float64)
-            q_df = self.quotes(vars=q_list, ident=target_idents, start=days[0], end=days[-1])
-            if not q_df.is_empty():
-                q_df = q_df.filter(
-                    pl.col('day').dt.to_string('%Y-%m-%d').is_in(days)
-                    & pl.col('time').is_in(times)
-                    & pl.col('ident').is_in(target_idents)
-                )
-                if not q_df.is_empty():
-                    di = np.array([d_to_i[d.strftime('%Y-%m-%d')] for d in q_df['day'].to_list()], dtype=np.int64)
-                    ti = np.array([t_to_i[t] for t in q_df['time'].to_list()], dtype=np.int64)
-                    si = np.array([s_to_i[s] for s in q_df['ident'].to_list()], dtype=np.int64)
-                    for qi, qname in enumerate(q_list):
-                        if qname not in q_df.columns:
-                            continue
-                        if qname == 'quote.securityStatus' and q_df[qname].dtype == pl.Utf8:
-                            vals = q_df[qname].replace_strict(status_map, default=np.nan).to_numpy()
-                        else:
-                            vals = q_df[qname].cast(pl.Float64, strict=False).to_numpy()
-                        arr_5m[di, ti, si, qi] = vals
-
-        # Populate 1d Schwab fundamentals
-        f_schwab_cols = [f for f in f_list if f in FUNDAMENTALS_1D_SCHEMA]
-        if f_schwab_cols:
-            f_df = self.fundamentals(vars=f_schwab_cols, ident=target_idents, start=days[0], end=days[-1])
-            f_df = f_df.filter(pl.col('day').dt.to_string('%Y-%m-%d').is_in(days) & pl.col('ident').is_in(target_idents))
-            if not f_df.is_empty():
-                f_di = np.array([d_to_i[d.strftime('%Y-%m-%d')] for d in f_df['day'].to_list()], dtype=np.int64)
-                f_si = np.array([s_to_i[s] for s in f_df['ident'].to_list()], dtype=np.int64)
-                sub_map = {cat: float(idx) for idx, cat in enumerate(DataManager.fundamental_assetSubType_dtype.categories)}
-                ex_map = {cat: float(idx) for idx, cat in enumerate(DataManager.fundamental_exchange_dtype.categories)}
-                for fname in f_schwab_cols:
-                    if fname not in f_df.columns:
-                        continue
-                    fi = f_list.index(fname)
-                    col_s = f_df[fname]
-                    if fname == 'assetSubType' and col_s.dtype == pl.Utf8:
-                        vals = col_s.replace_strict(sub_map, default=np.nan).to_numpy()
-                    elif fname == 'reference.exchange' and col_s.dtype == pl.Utf8:
-                        vals = col_s.replace_strict(ex_map, default=np.nan).to_numpy()
-                    elif col_s.dtype == pl.Date:
-                        vals = col_s.dt.to_string('%Y%m%d').cast(pl.Float64, strict=False).to_numpy()
-                    else:
-                        vals = col_s.cast(pl.Float64, strict=False).to_numpy()
-                    arr_1d[f_di, f_si, fi] = vals
-
-        # Populate corporate actions in 1d
-        if 'corporate.splitRatio' in f_list or 'corporate.divAmount' in f_list:
-            ca_df = self.corporate_actions(ident=target_idents, start=days[0], end=days[-1])
-            if not ca_df.is_empty():
-                sp_fi = f_list.index('corporate.splitRatio') if 'corporate.splitRatio' in f_list else -1
-                dv_fi = f_list.index('corporate.divAmount') if 'corporate.divAmount' in f_list else -1
-                for r in ca_df.iter_rows(named=True):
-                    ds_k = r['ex_date'].strftime('%Y-%m-%d')
-                    if ds_k in d_to_i and r['ident'] in s_to_i:
-                        di_v, si_v = d_to_i[ds_k], s_to_i[r['ident']]
-                        if sp_fi >= 0 and r.get('corporate.splitRatio') is not None:
-                            arr_1d[di_v, si_v, sp_fi] = float(r['corporate.splitRatio'])
-                        if dv_fi >= 0 and r.get('corporate.divAmount') is not None:
-                            arr_1d[di_v, si_v, dv_fi] = float(r['corporate.divAmount'])
-
-        # Populate PIT SEC EDGAR columns in 1d if requested
-        ed_cols = [f for f in f_list if f in EDGAR_FVAR_SET]
-        if ed_cols:
-            ed_df = self.edgar_filings(ident=target_idents, as_of_end=days[-1], period_type='Q')
-            if not ed_df.is_empty():
-                grid_1d = pl.DataFrame({
-                    'day': [date.fromisoformat(d) for d in days for _ in target_idents],
-                    'ident': target_idents * n_d,
-                }).sort('day')
-                joined = grid_1d.join_asof(
-                    ed_df.sort('filed_date'),
-                    left_on='day',
-                    right_on='filed_date',
-                    by='ident',
-                    strategy='backward',
-                )
-                j_di = np.array([d_to_i[d.strftime('%Y-%m-%d')] for d in joined['day'].to_list()], dtype=np.int64)
-                j_si = np.array([s_to_i[s] for s in joined['ident'].to_list()], dtype=np.int64)
-                for fname in ed_cols:
-                    if fname not in joined.columns:
-                        continue
-                    fi = f_list.index(fname)
-                    col_s = joined[fname]
-                    if col_s.dtype == pl.Date:
-                        vals = col_s.dt.to_string('%Y%m%d').cast(pl.Float64, strict=False).to_numpy()
-                    else:
-                        vals = col_s.cast(pl.Float64, strict=False).to_numpy()
-                    arr_1d[j_di, j_si, fi] = vals
-
-        return xr.Dataset(
-            data_vars={
-                '5m': (['day', 'time', 'ident', 'qVar'], arr_5m),
-                '1d': (['day', 'ident', 'fVar'], arr_1d),
-            },
-            coords={
-                'day': days,
-                'time': times,
-                'ident': target_idents,
-                'qVar': q_list,
-                'fVar': f_list,
-            },
-        )
-
-
-# Singleton ergonomic entry point: `from logic.DataCatalog import db`
-db = DataCatalog()
+# Singleton ergonomic entry point: `from logic.DataReader import db`
+db = DataReader()

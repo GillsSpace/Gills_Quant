@@ -2,9 +2,8 @@
 Gills Quant Engine (@ Gill-01) - Time-Series Visualization Library
 File: logic/lib_plots.py
 
-Provides Matplotlib plotting utilities for both the Unified Parquet Lakehouse
-(`plot_day`, `plot_range` via `DataCatalog`) and legacy Zarr stores
-(`plot_zarr_day`, `plot_zarr_range`).
+Provides Matplotlib plotting utilities for the Unified Parquet Lakehouse
+(`plot_day`, `plot_range` via `DataReader`).
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ def plot_day(
     show: bool = True,
 ):
     """
-    Plots 5-minute intraday curves from the Parquet Lakehouse (`DataCatalog`)
+    Plots 5-minute intraday curves from the Parquet Lakehouse (`DataReader`)
     for one or more symbols on a single trading day.
 
     Parameters
@@ -52,17 +51,17 @@ def plot_day(
         If True, applies point-in-time split & dividend adjustments.
     connect_gaps : bool, default False
         If True, overlays a translucent line bridging NaN intervals.
-    catalog : DataCatalog, optional
-        Custom `DataCatalog` instance; defaults to singleton `logic.DataCatalog.db`.
+    catalog : DataReader, optional
+        Custom `DataReader` instance; defaults to singleton `logic.DataReader.db`.
     show : bool, default True
         Whether to call `plt.show()` immediately.
     """
-    from logic.DataCatalog import db as default_db
+    from logic.DataReader import db as default_db
 
-    cat = catalog or default_db
+    reader = catalog or default_db
     idents = [ident] if isinstance(ident, str) else list(ident)
-    w = cat.wide(
-        var=var,
+    p = reader.panel(
+        vars=[var],
         start=day,
         end=day,
         idents=idents,
@@ -73,10 +72,10 @@ def plot_day(
     )
 
     fig, ax = plt.subplots(figsize=(12, 5))
-    x_dates = w.index.to_list()
-    mat = w.values
+    x_dates = list(p.ts)
+    mat = p[var]
 
-    for j, sym in enumerate(w.idents):
+    for j, sym in enumerate(p.idents):
         vals = mat[:, j] if mat.size else np.array([])
         line = ax.plot(x_dates, vals, label=sym, linewidth=1.5)
         if connect_gaps and len(vals) > 0:
@@ -111,7 +110,7 @@ def plot_range(
     show: bool = True,
 ):
     """
-    Plots a multi-day range from the Parquet Lakehouse (`DataCatalog`) at either
+    Plots a multi-day range from the Parquet Lakehouse (`DataReader`) at either
     intraday (`'5m'`, `'15m'`, `'30m'`, `'1h'`) or daily (`'1d'`) resolution.
 
     Parameters
@@ -136,25 +135,25 @@ def plot_range(
         For intraday: `True`/`False`. For `'1d'`: `'none'`, `'split'`, or `'total_return'`.
     connect_gaps : bool, default False
         If True, overlays a translucent line bridging NaN intervals.
-    catalog : DataCatalog, optional
-        Custom `DataCatalog` instance; defaults to singleton `logic.DataCatalog.db`.
+    catalog : DataReader, optional
+        Custom `DataReader` instance; defaults to singleton `logic.DataReader.db`.
     show : bool, default True
         Whether to call `plt.show()` immediately.
     """
-    from logic.DataCatalog import db as default_db
+    from logic.DataReader import db as default_db
 
-    cat = catalog or default_db
+    reader = catalog or default_db
     idents = [ident] if isinstance(ident, str) else list(ident)
 
     if freq == '1d':
         adj_mode = ('total_return' if adjust else 'none') if isinstance(adjust, bool) else str(adjust)
-        p = cat.panel_1d(vars=[var], start=start_day, end=end_day, idents=idents, adjust=adj_mode)
+        p = reader.panel_1d(vars=[var], start=start_day, end=end_day, idents=idents, adjust=adj_mode)
         x_dates = [datetime.strptime(str(d)[:10], '%Y-%m-%d') for d in p.days]
         mat = p[var]
         sym_list = p.idents
     else:
-        w = cat.wide(
-            var=var,
+        p = reader.panel(
+            vars=[var],
             start=start_day,
             end=end_day,
             idents=idents,
@@ -164,9 +163,9 @@ def plot_range(
             end_time=end_time,
             adjust=bool(adjust),
         )
-        x_dates = w.index.to_list()
-        mat = w.values
-        sym_list = w.idents
+        x_dates = list(p.ts)
+        mat = p[var]
+        sym_list = p.idents
 
     fig, ax = plt.subplots(figsize=(14, 6))
     for j, sym in enumerate(sym_list):
@@ -187,85 +186,3 @@ def plot_range(
     if show:
         plt.show()
     return fig, ax
-
-
-def plot_zarr_day(zarr_store, day, qVar='quote.mark', ident='AAPL', connect_gaps=False):
-    """Legacy helper: extracts 5m Zarr data and plots a single day for one or more idents."""
-    idents = [ident] if isinstance(ident, str) else ident
-
-    plt.figure(figsize=(12, 5))
-    for i in idents:
-        da_5m = zarr_store['5m'].sel(day=day, qVar=qVar, ident=i)
-        times = [str(t) for t in da_5m.time.values]
-        vals = da_5m.values
-        x_dates = [datetime.strptime(f"{day} {t}", "%Y-%m-%d %H:%M") for t in times]
-        line = plt.plot(x_dates, vals, label=i, linewidth=1.5)
-        if connect_gaps:
-            valid = [(x, v) for x, v in zip(x_dates, vals) if not np.isnan(v)]
-            if valid:
-                x_clean, v_clean = zip(*valid)
-                plt.plot(x_clean, v_clean, color=line[0].get_color(), alpha=0.3, linewidth=1.5)
-
-    ax = plt.gca()
-    ax.xaxis.set_major_locator(ticker.MaxNLocator(12))
-    plt.xticks(rotation=45, ha='right')
-    plt.title(f"{', '.join(idents)}: {qVar} ({day})", loc='left', fontweight='bold')
-    plt.legend()
-    plt.grid(True, linestyle=':', alpha=0.6)
-    plt.tight_layout()
-    plt.show()
-
-
-def plot_zarr_range(zarr_store, start_day, end_day, qVar='', fVar='', ident='AAPL', connect_gaps=False):
-    """Legacy helper: plots a range of days from a Zarr store for one or more idents."""
-    idents = [ident] if isinstance(ident, str) else ident
-
-    if (qVar == '' and fVar == '') or qVar != '':
-        if qVar == '':
-            qVar = 'quote.mark'
-        plt.figure(figsize=(14, 6))
-        for i in idents:
-            da_5m = zarr_store['5m'].sel(day=slice(start_day, end_day), qVar=qVar, ident=i)
-            days = [str(d) for d in da_5m.day.values]
-            times = [str(t) for t in da_5m.time.values]
-            matrix = da_5m.values
-            x_dates = [datetime.strptime(f"{d} {t}", "%Y-%m-%d %H:%M") for d in days for t in times]
-            vals = matrix.ravel()
-            line = plt.plot(x_dates, vals, label=i, linewidth=1)
-            if connect_gaps:
-                valid = [(x, v) for x, v in zip(x_dates, vals) if not np.isnan(v)]
-                if valid:
-                    x_clean, v_clean = zip(*valid)
-                    plt.plot(x_clean, v_clean, color=line[0].get_color(), alpha=0.3, linewidth=1)
-
-        ax = plt.gca()
-        ax.xaxis.set_major_locator(ticker.MaxNLocator(10))
-        plt.title(f"{', '.join(idents)}: {qVar} ({start_day} to {end_day})", loc='left', fontsize=14)
-        plt.xticks(rotation=30, ha='right')
-        plt.legend()
-        plt.grid(True, axis='y', linestyle='--', alpha=0.5)
-        plt.tight_layout()
-        plt.show()
-
-    elif fVar != '':
-        plt.figure(figsize=(14, 6))
-        for i in idents:
-            da_1d = zarr_store['1d'].sel(day=slice(start_day, end_day), fVar=fVar, ident=i)
-            days = [str(d) for d in da_1d.day.values]
-            vals = da_1d.values
-            x_dates = [datetime.strptime(d, "%Y-%m-%d") for d in days]
-            line = plt.plot(x_dates, vals, label=i, linewidth=1)
-            if connect_gaps:
-                valid = [(x, v) for x, v in zip(x_dates, vals) if not np.isnan(v)]
-                if valid:
-                    x_clean, v_clean = zip(*valid)
-                    plt.plot(x_clean, v_clean, color=line[0].get_color(), alpha=0.3, linewidth=1)
-
-        ax = plt.gca()
-        ax.xaxis.set_major_locator(ticker.MaxNLocator(10))
-        plt.title(f"{', '.join(idents)}: {fVar} ({start_day} to {end_day})", loc='left', fontsize=14)
-        plt.xticks(rotation=30, ha='right')
-        plt.legend()
-        plt.grid(True, axis='y', linestyle='--', alpha=0.5)
-        plt.tight_layout()
-        plt.show()

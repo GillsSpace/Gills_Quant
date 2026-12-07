@@ -17,7 +17,7 @@ Never conflate 5-minute intraday quote storage with multi-decade daily bar histo
 | **Survivorship Bias** | **Naturally survivorship-bias-free.** Each 5m snapshot only records tickers that were active members of `u00` at that exact timestamp. Looping over 5m data automatically respects historical universe membership. | **NOT survivorship-bias-free by itself.** `bars_1d.parquet` contains full multi-decade history for every seeded ticker, including years before it met `u00` liquidity/exchange rules. Backtests/research on `1d` data **must** apply explicit inclusion checks (e.g., `universe_1d.parquet` join for recent dates or dynamic price/volume/dollar-volume filters). |
 | **Access APIs** | `quotes()`, `panel(..., freq=...)` | `bars_1d()`, `panel_1d()` |
 
-**API Guardrail**: Intraday `5m` methods (`quotes()`, `panel()`, `wide()`) reject daily/multi-day frequencies such as `'1d'`, `'1w'`, `'1mo'` with a `ValueError`. To sample a specific intraday timestamp (e.g. `16:00` ET), use `start_time='16:00', end_time='16:00'`; for historic daily OHLCV, use `bars_1d()` / `panel_1d()`.
+**API Guardrail**: Intraday `5m` methods (`quotes()`, `panel()`) reject daily/multi-day frequencies such as `'1d'`, `'1w'`, `'1mo'` with a `ValueError`. To sample a specific intraday timestamp (e.g. `16:00` ET), use `start_time='16:00', end_time='16:00'`; for historic daily OHLCV, use `bars_1d()` / `panel_1d()`.
 
 ---
 
@@ -58,9 +58,9 @@ Never conflate 5-minute intraday quote storage with multi-decade daily bar histo
 
 ---
 
-## 6. Target Data Layer Architecture (Pending Phase 2 Refactor)
+## 6. Data Layer Architecture
 
 - **Write / Storage / Inventory (`DataManager`)**: Ingestion (`save_qVar_data`, `save_fVar_data`), compaction (`compact_staging_days`, `compact_month`), backfill, and storage inventory (`available_days(freq='5m'|'1d')`, `available_idents(...)`, `get_lakehouse_disk_size_mb()`).
 - **Read / Query (`DataReader` / `db`)**: Pure columnar & matrix reader returning Polars `DataFrame`s for single-table reads and `Panel` for multi-variable aligned tensors.
-- **Matrix Container (`Panel`)**: Single aligned `(T, N)` container with `.to_polars()`, `.to_pandas()`, `.to_numpy()`, and `.to_xarray()`. (Replaces `WideMatrix`.)
-- **Backtesting**: Zero-copy NumPy cursor over `Panel` + boolean `UniverseMask` (retiring `DataWindow`, `panes`, and `ZarrBacktest*`).
+- **Matrix Container (`Panel`)**: Single aligned `(T, N)` container with `.to_polars()`, `.to_pandas()`, `.to_numpy()`, `.slice_window()`, and lazy `.to_xarray()`.
+- **Backtesting (`Backtester` + `BacktestDataContext`)**: Zero-copy NumPy cursor over `Panel` + boolean `UniverseMask` (strict zero-lookahead `<= t_idx`).

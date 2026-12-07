@@ -59,14 +59,14 @@ def database():
 def get_ticker_stats(symbol):
     import math
     import polars as pl
-    from logic.DataCatalog import DataCatalog
+    from logic.DataReader import DataReader
 
     symbol_str = str(symbol).upper().strip()
     range_param = str(request.args.get('range', '1Y')).upper().strip()
     if range_param not in ('1D', '5D', '1M', '6M', '1Y', '5Y', 'ALL'):
         range_param = '1Y'
 
-    cat = DataCatalog(DataManager.data_path)
+    cat = DataReader(DataManager.data_path)
     try:
         p = cat.paths()
         f_df = cat.fundamentals(ident=symbol_str)

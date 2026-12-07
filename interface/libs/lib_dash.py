@@ -4,12 +4,12 @@ from pathlib import Path
 import polars as pl
 
 from logic.DataManager import DataManager
-from logic.DataCatalog import DataCatalog
+from logic.DataReader import DataReader
 
 
 def get_dashboard_stats() -> dict | None:
     """Calculates operational dashboard statistics for the homepage from the Parquet Lakehouse."""
-    cat = DataCatalog(DataManager.data_path)
+    cat = DataReader(DataManager.data_path)
     snap = cat.latest_snapshot()
     days = cat.available_days()
     idents = cat.available_idents()
