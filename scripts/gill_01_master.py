@@ -22,7 +22,7 @@ root_path = Path.cwd().parent if "__file__" not in globals() else Path(__file__)
 if str(root_path) not in sys.path:
     sys.path.append(str(root_path))
 
-from logic.DataCatalog import db
+from logic.DataReader import db
 from logic.DataManager import DataManager as DM
 from logic.UniverseManager import UniverseManager as UM
 from logic.lib_clients import check_schwab_refresh_token

@@ -9,6 +9,7 @@ __pycache__*
 # Directories
 logs/
 data/
+archive/
 cache/
 secrets/
 .venv/
