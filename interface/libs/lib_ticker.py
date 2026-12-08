@@ -193,7 +193,7 @@ def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict
         if total_1d_days >= 20:
             try:
                 s_1y = (all_bars['day'][-1] - timedelta(days=365)).strftime('%Y-%m-%d')
-                p1d = cat.panel_1d(['close'], start=s_1y, idents=[symbol_str], adjust='total_return')
+                p1d = cat.panel_historic(['close'], start=s_1y, idents=[symbol_str], adjust='total_return')
                 c_arr = p1d['close'][:, 0] if p1d['close'].size else []
                 c_arr = [float(x) for x in c_arr if not math.isnan(float(x)) and float(x) > 0]
                 if len(c_arr) >= 2:

@@ -3,7 +3,7 @@ Gills Quant Engine (@ Gill-01) — DataReader & Vectorized Panel Reader
 File: logic/DataReader.py
 
 Provides ergonomic, sub-second columnar access (`db.quotes`, `db.bars_1d`, `db.panel`,
-`db.panel_1d`, `db.latest_snapshot`, `db.fetch_daily_live`, `Panel.to_polars()`) across
+`db.panel_historic`, `db.latest_snapshot`, `db.fetch_daily_live`, `Panel.to_polars()`) across
 live 5m staging ticks, self-contained monthly Parquet folders, and the 20-year
 daily + 18-year PIT SEC EDGAR history store (`data/historic_daily/`).
 """
@@ -58,7 +58,8 @@ EdgarVar = Literal[
 ]
 
 PanelVar = QuoteVar | FundamentalVar | EdgarVar | CorporateVar
-Panel1dVar = Bar1dVar | EdgarVar
+PanelHistoricVar = Bar1dVar | EdgarVar
+Panel1dVar = PanelHistoricVar
 AdjustMode = Literal['none', 'split', 'total_return']
 
 PRICE_COLS_5M = {
@@ -468,7 +469,7 @@ class DataReader:
                 f"Unsupported intraday frequency '{freq}' for 5m store. "
                 "Use Polars intraday durations ('5m', '10m', '15m', '30m', '1h', '2h', '4h'), "
                 "use start_time='16:00', end_time='16:00' for 16:00 ET intraday snapshots, "
-                "or call bars_1d() / panel_1d() for historic daily data."
+                "or call bars_1d() / panel_historic() for historic daily data."
             )
         step_m = int(m.group(1)) * (60 if m.group(2) == 'h' else 1)
         if step_m < 5 or step_m % 5 != 0:
@@ -842,7 +843,7 @@ class DataReader:
         return price_mult, vol_mult
 
     # ------------------------------------------------------------------
-    # High-Level Research Syntax: db.panel() & db.panel_1d()
+    # High-Level Research Syntax: db.panel() & db.panel_historic()
     # ------------------------------------------------------------------
     def panel(
         self,
@@ -1014,9 +1015,9 @@ class DataReader:
 
         return Panel(out_arrays, ts=ts_vals, idents=target_idents, days=np.array(day_strs), times=time_strs)
 
-    def panel_1d(
+    def panel_historic(
         self,
-        vars: Panel1dVar | Sequence[Panel1dVar] = ('close', 'volume'),
+        vars: PanelHistoricVar | Sequence[PanelHistoricVar] = ('close', 'volume'),
         start: str = '2006-01-01',
         end: str | None = None,
         idents: Sequence[str] | None = None,

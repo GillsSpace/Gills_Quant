@@ -248,7 +248,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     # -------------------------------------------------------------------------
     # 4. 20-Year Actual-Price Un-Adjustment & EOD Daily Append
     # -------------------------------------------------------------------------
-    def test_20y_actual_price_unadjustment_and_pit_panel_1d(self):
+    def test_20y_actual_price_unadjustment_and_pit_panel_historic(self):
         # Simulate AAPL 2006 candle ($3.25428575 split-adjusted by 7x and 4x = 28x -> $91.12 actual)
         ts_2006 = int(datetime(2006, 12, 4, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
         ts_2026 = int(datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
@@ -275,7 +275,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         n_appended = ps.append_daily_bars_from_quotes("2026-12-02", eod_quotes, data_path=DataManager.data_path)
         self.assertEqual(n_appended, 1)
 
-        p1d = self.cat.panel_1d(["close", "volume"], start="2006-01-01", end="2026-12-03", adjust="none")
+        p1d = self.cat.panel_historic(["close", "volume"], start="2006-01-01", end="2026-12-03", adjust="none")
         self.assertEqual(p1d["close"].shape, (3, 1))
         self.assertAlmostEqual(float(p1d["close"][0, 0]), 91.12, places=2)
         self.assertAlmostEqual(float(p1d["close"][2, 0]), 350.95, places=2)

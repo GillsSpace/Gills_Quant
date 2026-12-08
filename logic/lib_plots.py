@@ -117,7 +117,7 @@ def plot_range(
     target_idents = [target_arg] if isinstance(target_arg, str) else list(target_arg)
 
     if freq == '1d':
-        p = dr.panel_1d(vars=[var], start=start_day, end=end_day, idents=target_idents, adjust=adjust)
+        p = dr.panel_historic(vars=[var], start=start_day, end=end_day, idents=target_idents, adjust=adjust)
         x_dates = [datetime.strptime(str(d)[:10], '%Y-%m-%d') for d in p.days]
     else:
         p = dr.panel(

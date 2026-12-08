@@ -55,7 +55,7 @@ Every module in `logic/` follows a strict two-tier naming convention (`UpperCase
 
 | Module File | Primary Purpose & Key Functions |
 | :--- | :--- |
-| **`logic/DataReader.py`** | **Lakehouse Query & Matrix Driver (`db`, `DataReader`, `Panel`)**: Column-pruned Polars/NumPy reader across `staging/`, `months/`, and `historic_daily/`. Key methods: `db.quotes()`, `db.fundamentals()`, `db.edgar_filings()`, `db.corporate_actions()`, `db.universe_1d()`, `db.bars_1d()`, `db.panel()`, `db.panel_1d()`, `db.fetch_daily_live()`. |
+| **`logic/DataReader.py`** | **Lakehouse Query & Matrix Driver (`db`, `DataReader`, `Panel`)**: Column-pruned Polars/NumPy reader across `staging/`, `months/`, and `historic_daily/`. Key methods: `db.quotes()`, `db.fundamentals()`, `db.edgar_filings()`, `db.corporate_actions()`, `db.universe_1d()`, `db.bars_1d()`, `db.panel()`, `db.panel_historic()`, `db.fetch_daily_live()`. |
 | **`logic/DataManager.py`** | **Ingestion, Compaction & Inventory Driver**: Orchestrates atomic 5m staging ticks, daily fundamentals, corporate action enrichment, EOD daily bar appends, `compact_staging_days()`, `compact_month()`, intraday gap backfills, and `available_days('5m'|'1d')`. |
 | **`logic/UniverseManager.py`** | **Universe Engine**: Scans TradingView criteria (auto-sharding across exchanges when `>10,000` symbols) to regenerate `universes/u00.csv`, `universes/u00_long.csv`, and daily `universe_1d.parquet` snapshots. |
 | **`logic/lib_parquet.py`** | **Parquet Lakehouse Engine**: Canonical schemas (`46` `qVar`s, `83` `fVar`s), extended-hours `0.0` sentinel sanitization, `bar_volume_5m` delta computation, bounded-RAM symbol-batch streaming compaction, actual-price candle un-adjustment, and `SHA256SUMS` manifests. |
@@ -101,7 +101,7 @@ p = db.panel(["quote.mark", "bar_volume_5m", "fundamental.peRatio", "fundamental
 vwap_proxy = p["quote.mark"] * p["bar_volume_5m"]
 
 # 4. 20-year daily bars + 18-year PIT SEC EDGAR fundamentals
-p1d = db.panel_1d(["close", "volume", "fundamental.revenue", "fundamental.roe"],
+p1d = db.panel_historic(["close", "volume", "fundamental.revenue", "fundamental.roe"],
                   start="2010-01-01", idents=["AAPL", "MSFT"], adjust="total_return", edgar_period="Q")
 ```
 

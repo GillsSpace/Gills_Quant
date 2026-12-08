@@ -47,7 +47,7 @@ panel = db.panel(
 dollar_vol = panel["quote.mark"] * panel["bar_volume_5m"]
 
 # 3. 20-year historic daily OHLCV + 18-year point-in-time SEC EDGAR fundamentals
-daily = db.panel_1d(
+daily = db.panel_historic(
     ["close", "volume", "fundamental.revenue", "fundamental.roe"],
     start="2010-01-01",
     idents=["AAPL", "MSFT"],
@@ -77,7 +77,7 @@ from logic.DataReader import db
 # A. 1-Year Total-Return Daily Log/Simple Returns (Top 500 Stocks)
 u_latest = db.universe_1d(start="2026-12-01", asset_type="stocks").sort(["day", "market_cap_basic"], descending=[False, True])
 top500 = u_latest.filter(pl.col("day") == pl.col("day").max()).head(500)["ident"].to_list()
-p1d = db.panel_1d(["close", "volume"], start="2025-12-01", idents=top500, adjust="total_return")
+p1d = db.panel_historic(["close", "volume"], start="2025-12-01", idents=top500, adjust="total_return")
 close = p1d.to_numpy("close")
 valid = (close[1:] > 0) & (close[:-1] > 0)  # Guard against vendor <= 0 prices
 ret_1d = np.where(valid, close[1:] / close[:-1] - 1.0, np.nan)

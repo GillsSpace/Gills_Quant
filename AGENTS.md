@@ -11,7 +11,7 @@ Lean operating guide for coding agents. Keep context small, edits minimal, and c
 ## 2. Repo Map (Where Everything Lives)
 - `scripts/gill_01_master.py`: Single-file cron/daemon loop (`--daemon` via `gills_quant_master.service`).
 - `logic/` Drivers (`UpperCase`):
-  - `DataReader.py` (`db`, `DataReader`, `Panel`): Parquet Lakehouse reader (`quotes()`, `bars_1d()`, `fundamentals()`, `edgar_filings()`, `corporate_actions()`, `universe_1d()`, `panel()`, `panel_1d()`, `price()`).
+  - `DataReader.py` (`db`, `DataReader`, `Panel`): Parquet Lakehouse reader (`quotes()`, `bars_1d()`, `fundamentals()`, `edgar_filings()`, `corporate_actions()`, `universe_1d()`, `panel()`, `panel_historic()`, `price()`).
   - `DataManager.py`: 5m tick ingestion, fundamentals, corporate actions, compaction, gap backfill, inventory (`available_days('5m'|'1d')`, `available_idents()`).
   - `UniverseManager.py`: TradingView scanner -> `universes/u00.csv` & `universe_1d.parquet`.
 - `logic/` Pure Libraries (`lib_*`):
