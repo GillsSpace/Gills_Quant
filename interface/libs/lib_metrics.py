@@ -7,7 +7,8 @@ import polars as pl
 from logic.DataManager import DataManager
 from logic.DataReader import DataReader
 from logic.lib_files import read_status
-from logic.lib_parquet import QUOTES_5M_SCHEMA, atomic_write_parquet
+from logic.lib_parquet import atomic_write_parquet
+from logic.lib_schemas import QUOTES_5M_SCHEMA
 from logic.lib_time import now_et
 
 DAILY_METRICS_CACHE_FILE = Path(__file__).resolve().parent.parent / 'cache' / 'daily_metrics.parquet'

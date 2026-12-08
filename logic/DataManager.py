@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from logic import lib_edgar as edgar_lib
 from logic import lib_parquet as ps
+from logic import lib_schemas as ls
 from logic.DataReader import DataReader
 from logic.UniverseManager import UniverseManager as UM
 from logic.lib_time import (
@@ -182,16 +182,16 @@ class DataManager:
     F_DEBT_TO_EQUITY = 'fundamental.debtToEquity'
     #endregion
 
-    # Derive field inventories directly from lib_parquet schemas & lib_edgar so they never drift
-    quote_fields = [c for c in ps.QUOTES_5M_SCHEMA if c not in _KEY_QUOTE_COLS and c not in _EXTRA_QUOTE_SET]
-    extra_quote_fields = [c for c in ps.QUOTES_5M_SCHEMA if c in _EXTRA_QUOTE_SET]
+    # Derive field inventories directly from lib_schemas so they never drift
+    quote_fields = [c for c in ls.QUOTES_5M_SCHEMA if c not in _KEY_QUOTE_COLS and c not in _EXTRA_QUOTE_SET]
+    extra_quote_fields = [c for c in ls.QUOTES_5M_SCHEMA if c in _EXTRA_QUOTE_SET]
 
     fundamental_fields = (
-        [c for c in ps.FUNDAMENTALS_1D_SCHEMA if c not in {'day', 'ident'} and c not in _EXTRA_FUND_SET]
+        [c for c in ls.FUNDAMENTALS_1D_SCHEMA if c not in {'day', 'ident'} and c not in _EXTRA_FUND_SET]
         + ['corporate.splitRatio', 'corporate.divAmount', 'fundamental.filingDate', 'fundamental.periodEndDate']
-        + [f'fundamental.{c}' for c in edgar_lib.ALL_EDGAR_METRIC_COLS]
+        + [f'fundamental.{c}' for c in ls.ALL_EDGAR_METRIC_COLS]
     )
-    extra_fundamental_fields = [c for c in ps.FUNDAMENTALS_1D_SCHEMA if c in _EXTRA_FUND_SET]
+    extra_fundamental_fields = [c for c in ls.FUNDAMENTALS_1D_SCHEMA if c in _EXTRA_FUND_SET]
 
     @staticmethod
     def ensure_dirs():

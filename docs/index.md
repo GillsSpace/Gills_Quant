@@ -10,7 +10,7 @@ The engine is organized into two decoupled layers with strict file-naming conven
 
 | Layer | Key Modules | Purpose |
 | :--- | :--- | :--- |
-| **Unified Parquet Lakehouse (`logic/`)** | `DataReader` (`DR`, `Panel`), `DataManager`, `UniverseManager`, `lib_parquet`, `lib_edgar`, `lib_dynamic_filters`, `lib_plots` | Atomic 5-minute Schwab level-1 staging, self-contained monthly Zstd Parquet archives (`SHA256SUMS`), 20-year unadjusted daily OHLCV (`data/historic_daily/`), ~18-year point-in-time SEC EDGAR (`Q` & `FY`), and lazy-by-default columnar/matrix readers. |
+| **Unified Parquet Lakehouse (`logic/`)** | `DataReader` (`DR`, `Panel`), `DataManager`, `UniverseManager`, `lib_schemas`, `lib_parquet`, `lib_edgar`, `lib_dynamic_filters`, `lib_plots` | Atomic 5-minute Schwab level-1 staging, self-contained monthly Zstd Parquet archives (`SHA256SUMS`), 20-year unadjusted daily OHLCV (`data/historic_daily/`), ~18-year point-in-time SEC EDGAR (`Q` & `FY`), canonical schemas/types (`lib_schemas`), and lazy-by-default columnar/matrix readers. |
 | **Strategy & Execution (`strategies/`)** | `StrategiesBase`, `TradingDataClasses`, `Backtester`, `ExecutionBridge`, `LiveExecutionLoop`, `StrategyLedger`, `gill_01_paper_runner` | Write-once-run-anywhere quantitative alpha framework supporting array-backed backtesting, Alpaca paper trading, and live Schwab execution with virtual sub-portfolio attribution. |
 | **Control Portal (`interface/` & `scripts/`)** | `gill_01_master.py`, `seed_20y_history.py`, `interface/app.py`, `token-server.py` | 5-minute cron orchestrator, courtesy-yielding historical seeder, OAuth token hub, and live Flask diagnostics portal. |
 

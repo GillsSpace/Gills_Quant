@@ -15,7 +15,7 @@ Lean operating guide for coding agents. Keep context small, edits minimal, and c
   - `DataManager.py`: 5m tick ingestion, fundamentals, corporate actions, compaction, gap backfill, inventory (`available_days('5m'|'1d')`, `available_idents()`).
   - `UniverseManager.py`: TradingView scanner -> `universes/u00.csv` & `universe_1d.parquet`.
 - `logic/` Pure Libraries (`lib_*`):
-  - `lib_parquet.py` (schemas, atomic Zstd Parquet + `SHA256SUMS`), `lib_edgar.py` (SEC EFTS/RSS/XBRL), `lib_clients.py` (Schwab/Alpaca/Polygon + OAuth SQLite helpers), `lib_files.py` (`get_config`, `status.json`, `run_daily`, `run_bg`), `lib_time.py` (`XNYS` NYSE calendar, ET helpers), `lib_notifications.py` (Ntfy cooldowns + Healthchecks), `lib_dynamic_filters.py` (`DynamicFilter`, `F`, `UniverseMask`), `lib_plots.py`.
+  - `lib_schemas.py` (canonical Parquet schemas, column sets, & `Literal`/union type aliases), `lib_parquet.py` (atomic Zstd Parquet + `SHA256SUMS`), `lib_edgar.py` (SEC EFTS/RSS/XBRL), `lib_clients.py` (Schwab/Alpaca/Polygon + OAuth SQLite helpers), `lib_files.py` (`get_config`, `status.json`, `run_daily`, `run_bg`), `lib_time.py` (`XNYS` NYSE calendar, ET helpers), `lib_notifications.py` (Ntfy cooldowns + Healthchecks), `lib_dynamic_filters.py` (`DynamicFilter`, `F`, `UniverseMask`), `lib_plots.py`.
 - `interface/`: Flask portal (`app.py`, `pages.py`, `api.py`, `libs/`, `templates/`). UI/docs caches belong strictly in `interface/cache/` (never in `data/`).
 - `mobile_app/backend/`: Tailscale FastAPI token sync (`gills_quant_mobile.service`).
 - `strategies/`: `StrategiesBase.py`, `Backtester.py`, `ExecutionBridge.py`, `StrategyLedger.py`, `gill_01_paper_runner.py`, `implementations/`.

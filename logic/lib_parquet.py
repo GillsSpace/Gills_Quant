@@ -18,13 +18,32 @@ import shutil
 from bisect import bisect_left
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable
 
 import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
 from logic.UniverseManager import UniverseManager as UM
+from logic.lib_schemas import (
+    BARS_1D_SCHEMA,
+    CORPORATE_ACTIONS_SCHEMA,
+    FUNDAMENTALS_1D_BOOL_COLS,
+    FUNDAMENTALS_1D_DATE_COLS,
+    FUNDAMENTALS_1D_FLOAT_COLS,
+    FUNDAMENTALS_1D_INT_COLS,
+    FUNDAMENTALS_1D_SCHEMA,
+    FUNDAMENTALS_1D_STR_COLS,
+    QUOTES_5M_BOOL_COLS,
+    QUOTES_5M_FLOAT_COLS,
+    QUOTES_5M_INT_COLS,
+    QUOTES_5M_SCHEMA,
+    QUOTES_5M_STR_COLS,
+    Bar1dVar,
+    CorporateVar,
+    FundamentalVar,
+    QuoteVar,
+)
 from logic.lib_time import now_et
 
 DEFAULT_DATA_PATH = Path(__file__).resolve().parent.parent / 'data'
@@ -35,161 +54,6 @@ KNOWN_ASSET_SUBTYPES = {
     'MUTUAL_FUND', 'MMF', 'INDEX', 'EQUITY', 'COMMON', 'OEF'
 }
 KNOWN_EXCHANGES = {'N', 'A', '9', 'P', 'Q', 'Z', 'B', 'V', '3'}
-
-# Exact 36 legacy qVar names + 9 non-duplicate Schwab fields + 2 derived/meta fields
-QUOTES_5M_FLOAT_COLS = [
-    'reference.htbRate',
-    'extended.askPrice', 'extended.bidPrice', 'extended.lastPrice', 'extended.mark',
-    'quote.askPrice', 'quote.bidPrice', 'quote.lastPrice', 'quote.mark',
-    'quote.52WeekHigh', 'quote.52WeekLow', 'quote.highPrice', 'quote.lowPrice',
-    'quote.markChange', 'quote.markPercentChange', 'quote.openPrice',
-    'quote.netChange', 'quote.netPercentChange',
-    'quote.postMarketChange', 'quote.postMarketPercentChange',
-    'regular.regularMarketLastPrice',
-]
-
-QUOTES_5M_INT_COLS = [
-    'reference.htbQuantity',
-    'extended.askSize', 'extended.bidSize', 'extended.lastSize',
-    'extended.tradeTime', 'extended.totalVolume', 'extended.quoteTime',
-    'quote.askSize', 'quote.askTime', 'quote.bidSize', 'quote.bidTime',
-    'quote.lastSize', 'quote.tradeTime', 'quote.totalVolume', 'quote.quoteTime',
-    'regular.regularMarketLastSize', 'regular.regularMarketTradeTime',
-]
-
-QUOTES_5M_BOOL_COLS = [
-    'reference.isHardToBorrow',
-    'reference.isShortable',
-]
-
-QUOTES_5M_STR_COLS = [
-    'quote.securityStatus',
-    'quote.askMICId',
-    'quote.bidMICId',
-    'quote.lastMICId',
-]
-
-QUOTES_5M_SCHEMA: dict[str, pl.DataType] = {
-    'day': pl.Date,
-    'time': pl.Utf8,
-    'ts': pl.Datetime('ms'),
-    'ident': pl.Utf8,
-    **{c: pl.Boolean for c in QUOTES_5M_BOOL_COLS},
-    **{c: pl.Float64 for c in QUOTES_5M_FLOAT_COLS},
-    **{c: pl.Int64 for c in QUOTES_5M_INT_COLS},
-    **{c: pl.Utf8 for c in QUOTES_5M_STR_COLS},
-    'bar_volume_5m': pl.Int64,
-    'is_backfilled': pl.Boolean,
-}
-
-FUNDAMENTALS_1D_DATE_COLS = [
-    'fundamental.declarationDate',
-    'fundamental.divExDate',
-    'fundamental.divPayDate',
-    'fundamental.lastEarningsDate',
-    'fundamental.nextDivExDate',
-    'fundamental.nextDivPayDate',
-]
-
-FUNDAMENTALS_1D_FLOAT_COLS = [
-    'fundamental.avg10DaysVolume',
-    'fundamental.avg1YearVolume',
-    'fundamental.divAmount',
-    'fundamental.divYield',
-    'fundamental.divPayAmount',
-    'fundamental.eps',
-    'fundamental.peRatio',
-    'fundamental.fundLeverageFactor',
-    'quote.closePrice',
-    'regular.regularMarketLastPrice',
-]
-
-FUNDAMENTALS_1D_INT_COLS = [
-    'ssid',
-    'fundamental.divFreq',
-    'fundamental.sharesOutstanding',
-]
-
-FUNDAMENTALS_1D_STR_COLS = [
-    'assetSubType',
-    'reference.exchange',
-    'reference.cusip',
-    'reference.description',
-    'reference.fsiCode',
-]
-
-FUNDAMENTALS_1D_BOOL_COLS = [
-    'reference.optionable',
-    'reference.ethOptionEligible',
-]
-
-FUNDAMENTALS_1D_SCHEMA: dict[str, pl.DataType] = {
-    'day': pl.Date,
-    'ident': pl.Utf8,
-    **{c: pl.Utf8 for c in FUNDAMENTALS_1D_STR_COLS},
-    **{c: pl.Boolean for c in FUNDAMENTALS_1D_BOOL_COLS},
-    **{c: pl.Int64 for c in FUNDAMENTALS_1D_INT_COLS},
-    **{c: pl.Float64 for c in FUNDAMENTALS_1D_FLOAT_COLS},
-    **{c: pl.Date for c in FUNDAMENTALS_1D_DATE_COLS},
-}
-
-CORPORATE_ACTIONS_SCHEMA: dict[str, pl.DataType] = {
-    'ex_date': pl.Date,
-    'payable_date': pl.Date,
-    'declaration_date': pl.Date,
-    'ident': pl.Utf8,
-    'action_type': pl.Utf8,
-    'corporate.splitRatio': pl.Float64,
-    'corporate.divAmount': pl.Float64,
-    'dividend_type': pl.Utf8,
-    'new_symbol': pl.Utf8,
-    'source': pl.Utf8,
-}
-
-BARS_1D_SCHEMA: dict[str, pl.DataType] = {
-    'day': pl.Date,
-    'ident': pl.Utf8,
-    'open': pl.Float64,
-    'high': pl.Float64,
-    'low': pl.Float64,
-    'close': pl.Float64,
-    'volume': pl.Int64,
-    'source': pl.Utf8,
-}
-
-QuoteVar = Literal[
-    'reference.isHardToBorrow', 'reference.isShortable',
-    'reference.htbRate', 'reference.htbQuantity',
-    'extended.askPrice', 'extended.bidPrice', 'extended.lastPrice', 'extended.mark',
-    'extended.askSize', 'extended.bidSize', 'extended.lastSize',
-    'extended.tradeTime', 'extended.totalVolume', 'extended.quoteTime',
-    'quote.askPrice', 'quote.bidPrice', 'quote.lastPrice', 'quote.mark',
-    'quote.askSize', 'quote.askTime', 'quote.askMICId',
-    'quote.bidSize', 'quote.bidTime', 'quote.bidMICId',
-    'quote.lastSize', 'quote.tradeTime', 'quote.lastMICId',
-    'quote.totalVolume', 'quote.quoteTime',
-    'quote.52WeekHigh', 'quote.52WeekLow', 'quote.highPrice', 'quote.lowPrice',
-    'quote.markChange', 'quote.markPercentChange', 'quote.openPrice',
-    'quote.netChange', 'quote.netPercentChange', 'quote.securityStatus',
-    'quote.postMarketChange', 'quote.postMarketPercentChange',
-    'regular.regularMarketLastPrice', 'regular.regularMarketLastSize', 'regular.regularMarketTradeTime',
-    'bar_volume_5m', 'is_backfilled',
-]
-
-FundamentalVar = Literal[
-    'assetSubType', 'ssid',
-    'reference.exchange', 'reference.cusip', 'reference.description', 'reference.fsiCode',
-    'reference.optionable', 'reference.ethOptionEligible',
-    'fundamental.avg10DaysVolume', 'fundamental.avg1YearVolume',
-    'fundamental.declarationDate', 'fundamental.divAmount', 'fundamental.divYield',
-    'fundamental.divExDate', 'fundamental.divFreq', 'fundamental.divPayDate', 'fundamental.divPayAmount',
-    'fundamental.eps', 'fundamental.lastEarningsDate', 'fundamental.nextDivExDate', 'fundamental.nextDivPayDate',
-    'fundamental.peRatio', 'fundamental.fundLeverageFactor', 'fundamental.sharesOutstanding',
-    'quote.closePrice', 'regular.regularMarketLastPrice',
-]
-
-CorporateVar = Literal['corporate.splitRatio', 'corporate.divAmount']
-Bar1dVar = Literal['open', 'high', 'low', 'close', 'volume', 'source']
 
 
 def get_paths(data_path: Path | None = None) -> dict[str, Path]:

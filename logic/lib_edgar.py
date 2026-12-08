@@ -14,6 +14,7 @@ import polars as pl
 
 from logic.lib_files import DEFAULT_CONFIG, get_config
 from logic.lib_parquet import atomic_write_parquet
+from logic.lib_schemas import ALL_EDGAR_METRIC_COLS, EDGAR_DERIVED_FIELDS, EDGAR_SCHEMA
 from logic.lib_time import now_et
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -198,14 +199,6 @@ TAG_MAP = {
         'CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseIncludingExchangeRateEffect'
     ]
 }
-
-EDGAR_DERIVED_FIELDS = [
-    'ebitda', 'netDebt', 'freeCashFlow',
-    'grossMargin', 'operatingMargin', 'profitMargin',
-    'roe', 'roa', 'currentRatio', 'quickRatio', 'debtToEquity'
-]
-
-ALL_EDGAR_METRIC_COLS = list(TAG_MAP.keys()) + EDGAR_DERIVED_FIELDS
 
 
 def lookup_cik(symbol: str, ticker_cik_map: dict) -> str | None:
@@ -587,21 +580,7 @@ def extract_all_sec_filings(facts: dict, symbol: str, cik: str = "") -> list[dic
 
 
 def rows_to_edgar_df(rows: list[dict]) -> pl.DataFrame:
-    schema: dict[str, Any] = {
-        'ident': pl.Utf8,
-        'cik': pl.Utf8,
-        'accn': pl.Utf8,
-        'form': pl.Utf8,
-        'period_type': pl.Utf8,
-        'fy': pl.Int32,
-        'fp': pl.Utf8,
-        'filed_date': pl.Date,
-        'period_end': pl.Date,
-        'fundamental.filingDate': pl.Date,
-        'fundamental.periodEndDate': pl.Date,
-    }
-    for col in ALL_EDGAR_METRIC_COLS:
-        schema[f'fundamental.{col}'] = pl.Float64
+    schema = EDGAR_SCHEMA
 
     if not rows:
         return pl.DataFrame(schema=schema)

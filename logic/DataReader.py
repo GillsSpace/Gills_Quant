@@ -14,115 +14,51 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Sequence
 
 import numpy as np
 import pandas as pd
 import polars as pl
 
-from logic.lib_edgar import ALL_EDGAR_METRIC_COLS
 from logic.lib_parquet import (
-    BARS_1D_SCHEMA,
-    CORPORATE_ACTIONS_SCHEMA,
     DEFAULT_DATA_PATH,
-    FUNDAMENTALS_1D_SCHEMA,
-    QUOTES_5M_SCHEMA,
-    Bar1dVar,
-    CorporateVar,
-    FundamentalVar,
-    QuoteVar,
     get_paths,
     unadjust_schwab_daily_candles,
 )
-from logic.lib_time import get_nyse_close_map, get_nyse_trading_days, now_et
-
-ReturnFmt = Literal['lazy', 'polars', 'pandas']
-
-TV_1D_SCHEMA: dict[str, pl.DataType] = {
-    'day': pl.Date,
-    'ident': pl.Utf8,
-    'ticker_tv': pl.Utf8,
-    'type': pl.Utf8,
-    'exchange': pl.Utf8,
-    'sector': pl.Utf8,
-    'industry': pl.Utf8,
-    'close': pl.Float64,
-    'average_volume_30d_calc': pl.Float64,
-    'market_cap_basic': pl.Float64,
-}
-
-TradingViewVar = Literal[
-    'ticker_tv',
-    'type',
-    'exchange',
-    'sector',
-    'industry',
-    'tv.close',
-    'average_volume_30d_calc',
-    'market_cap_basic',
-]
-
-EdgarVar = Literal[
-    'fundamental.filingDate', 'fundamental.periodEndDate',
-    'fundamental.revenue', 'fundamental.costOfGoodsSold', 'fundamental.grossProfit',
-    'fundamental.operatingExpenses', 'fundamental.researchAndDevelopment', 'fundamental.sellingGeneralAdmin',
-    'fundamental.operatingIncome', 'fundamental.interestExpense', 'fundamental.pretaxIncome',
-    'fundamental.incomeTaxExpense', 'fundamental.netIncome', 'fundamental.depreciationAmortization',
-    'fundamental.epsBasic', 'fundamental.epsDiluted', 'fundamental.sharesDiluted',
-    'fundamental.cashAndEquivalents', 'fundamental.shortTermInvestments', 'fundamental.accountsReceivable',
-    'fundamental.inventory', 'fundamental.currentAssets', 'fundamental.ppAndENet',
-    'fundamental.goodwill', 'fundamental.intangibleAssets', 'fundamental.nonCurrentAssets',
-    'fundamental.totalAssets', 'fundamental.accountsPayable', 'fundamental.shortTermDebt',
-    'fundamental.currentLiabilities', 'fundamental.longTermDebt', 'fundamental.nonCurrentLiabilities',
-    'fundamental.totalLiabilities', 'fundamental.commonStock', 'fundamental.retainedEarnings',
-    'fundamental.stockholdersEquity', 'fundamental.operatingCashFlow', 'fundamental.capitalExpenditures',
-    'fundamental.investingCashFlow', 'fundamental.financingCashFlow', 'fundamental.dividendsPaid',
-    'fundamental.shareRepurchases', 'fundamental.debtIssuance', 'fundamental.debtRepayment',
-    'fundamental.netChangeInCash', 'fundamental.ebitda', 'fundamental.netDebt', 'fundamental.freeCashFlow',
-    'fundamental.grossMargin', 'fundamental.operatingMargin', 'fundamental.profitMargin',
-    'fundamental.roe', 'fundamental.roa', 'fundamental.currentRatio', 'fundamental.quickRatio',
-    'fundamental.debtToEquity',
-]
-
-Panel5mVar = QuoteVar | FundamentalVar | TradingViewVar | Bar1dVar | EdgarVar | CorporateVar
-Panel1dVar = FundamentalVar | TradingViewVar | Bar1dVar | EdgarVar | CorporateVar
-Panel1dHistoricVar = Bar1dVar | EdgarVar | CorporateVar | FundamentalVar | TradingViewVar
-PanelVar = Panel5mVar
-PanelHistoricVar = Panel1dHistoricVar
-AdjustMode = Literal['none', 'split', 'total_return']
-
-QUOTES_5M_ONLY_VARS: set[str] = (
-    (set(QUOTES_5M_SCHEMA) - {'day', 'time', 'ts', 'ident'})
-    - (set(FUNDAMENTALS_1D_SCHEMA) - {'day', 'ident'})
+from logic.lib_schemas import (
+    ALL_EDGAR_METRIC_COLS,
+    BAR_1D_VAR_SET,
+    BARS_1D_SCHEMA,
+    CORP_FVAR_SET,
+    CORPORATE_ACTIONS_SCHEMA,
+    EDGAR_FVAR_SET,
+    FUNDAMENTALS_1D_SCHEMA,
+    PRICE_COLS_5M,
+    QUOTES_5M_ONLY_VARS,
+    QUOTES_5M_SCHEMA,
+    TV_1D_SCHEMA,
+    TV_META_VAR_SET,
+    UNIVERSE_META_COLS,
+    VOLUME_COLS_5M,
+    AdjustMode,
+    AssetType,
+    Bar1dVar,
+    CorporateVar,
+    DataFreq,
+    EdgarPeriod,
+    EdgarVar,
+    FundamentalVar,
+    Panel1dHistoricVar,
+    Panel1dVar,
+    Panel5mVar,
+    PanelHistoricVar,
+    PanelVar,
+    QuoteVar,
+    ReturnFmt,
+    SplitAdjustMode,
+    TradingViewVar,
 )
-
-PRICE_COLS_5M = {
-    'quote.openPrice', 'quote.highPrice', 'quote.lowPrice', 'quote.lastPrice',
-    'quote.mark', 'quote.askPrice', 'quote.bidPrice',
-    'quote.52WeekHigh', 'quote.52WeekLow',
-    'extended.lastPrice', 'extended.mark', 'extended.askPrice', 'extended.bidPrice',
-    'regular.regularMarketLastPrice',
-    'quote.closePrice',
-}
-
-VOLUME_COLS_5M = {
-    'quote.totalVolume', 'bar_volume_5m', 'extended.totalVolume',
-    'quote.askSize', 'quote.bidSize', 'quote.lastSize',
-    'extended.askSize', 'extended.bidSize', 'extended.lastSize',
-    'regular.regularMarketLastSize',
-}
-
-EDGAR_FVAR_SET = {f'fundamental.{c}' for c in ALL_EDGAR_METRIC_COLS} | {
-    'fundamental.filingDate', 'fundamental.periodEndDate'
-}
-
-CORP_FVAR_SET = {'corporate.splitRatio', 'corporate.divAmount'}
-BAR_1D_VAR_SET = {'open', 'high', 'low', 'close', 'volume'}
-TV_META_VAR_SET = {
-    'ticker_tv', 'type', 'exchange', 'sector', 'industry',
-    'average_volume_30d_calc', 'market_cap_basic',
-}
-UNIVERSE_META_COLS = {'sector', 'industry', 'type', 'exchange', 'market_cap_basic', 'average_volume_30d_calc'}
+from logic.lib_time import get_nyse_close_map, get_nyse_trading_days, now_et
 
 
 class Panel:
@@ -335,7 +271,7 @@ class DataReader:
 
     @staticmethod
     def available_days(
-        freq: Literal['5m', '1d'] = '5m',
+        freq: DataFreq = '5m',
         start: str | None = None,
         end: str | None = None,
     ) -> list[str]:
@@ -401,7 +337,7 @@ class DataReader:
     def available_idents(
         start: str | None = None,
         end: str | None = None,
-        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
+        asset_type: AssetType = 'all',
     ) -> list[str]:
         s_dt = date.fromisoformat(start[:10]) if start else None
         e_dt = date.fromisoformat(end[:10]) if end else None
@@ -878,7 +814,7 @@ class DataReader:
         idents: str | Sequence[str] | None = None,
         start: str | None = None,
         end: str | None = None,
-        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
+        asset_type: AssetType = 'all',
         fmt: ReturnFmt = 'lazy',
         sort: bool | None = None,
         *,
@@ -917,7 +853,7 @@ class DataReader:
         days: list[str],
         idents: list[str],
         as_of_day: str | None = None,
-        mode: Literal['none', 'split', 'total_return'] = 'total_return',
+        mode: AdjustMode = 'total_return',
         close_lookup: dict[tuple[str, str], float] | None = None,
         use_all_history: bool = False,
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -1164,8 +1100,8 @@ class DataReader:
         start_time: str | None = None,
         end_time: str | None = None,
         adjust: bool | AdjustMode = True,
-        edgar_period: Literal['Q', 'FY'] = 'Q',
-        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
+        edgar_period: EdgarPeriod = 'Q',
+        asset_type: AssetType = 'all',
         as_of_day: str | None = None,
         clean: bool = True,
         *,
@@ -1295,8 +1231,8 @@ class DataReader:
         end: str | None = None,
         idents: Sequence[str] | None = None,
         adjust: bool | AdjustMode = 'total_return',
-        edgar_period: Literal['Q', 'FY'] = 'Q',
-        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
+        edgar_period: EdgarPeriod = 'Q',
+        asset_type: AssetType = 'all',
         as_of_day: str | None = None,
         clean: bool = True,
         *,
@@ -1410,8 +1346,8 @@ class DataReader:
         end: str | None = None,
         idents: Sequence[str] | None = None,
         adjust: bool | AdjustMode = 'total_return',
-        edgar_period: Literal['Q', 'FY'] = 'Q',
-        asset_type: Literal['all', 'stocks', 'funds'] = 'all',
+        edgar_period: EdgarPeriod = 'Q',
+        asset_type: AssetType = 'all',
         as_of_day: str | None = None,
         clean: bool = True,
         *,
@@ -1511,7 +1447,7 @@ class DataReader:
     def fetch_daily_live(
         symbol: str,
         years: int = 20,
-        adjust: Literal['none', 'split'] = 'none',
+        adjust: SplitAdjustMode = 'none',
     ) -> pl.DataFrame:
         """
         On-demand helper to pull up to 20+ years of daily OHLCV directly from Schwab

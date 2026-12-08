@@ -94,6 +94,7 @@ nav:
           - DataManager: api/data_manager.md
           - UniverseManager: api/universe_manager.md
       - Domain Libraries (logic/lib_*):
+          - lib_schemas: api/lib_schemas.md
           - lib_parquet: api/lib_parquet.md
           - lib_edgar: api/lib_edgar.md
           - lib_dynamic_filters: api/lib_dynamic_filters.md

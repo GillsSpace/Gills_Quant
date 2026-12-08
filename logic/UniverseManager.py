@@ -11,6 +11,7 @@ import polars as pl
 from tradingview_screener import Column, Query
 
 from logic.lib_clients import create_client_schwab
+from logic.lib_schemas import TV_1D_SCHEMA, TV_LONG_FILE_VARS
 from logic.lib_time import now_et
 
 class UniverseManager:
@@ -19,7 +20,7 @@ class UniverseManager:
     data_months_path = Path(__file__).resolve().parent.parent / 'data' / 'months'
     log_base_path = Path(__file__).resolve().parent.parent / 'logs'
 
-    long_file_vars = ['name','type','sector','exchange','industry','close','average_volume_30d_calc','market_cap_basic']
+    long_file_vars = list(TV_LONG_FILE_VARS)
     default_exchanges = ['AMEX', 'NASDAQ', 'NYSE']
 
     universe_excluded_idents = [
@@ -165,21 +166,12 @@ class UniverseManager:
                 pl.col('name').cast(pl.Utf8).alias('ident'),
                 pl.col('ticker').cast(pl.Utf8).alias('ticker_tv') if 'ticker' in df.columns else pl.lit(None, dtype=pl.Utf8).alias('ticker_tv'),
             ])
-            cols = ['day', 'ident', 'ticker_tv', 'type', 'exchange', 'sector', 'industry', 'close', 'average_volume_30d_calc', 'market_cap_basic']
-            for c in cols:
+            for c in TV_1D_SCHEMA:
                 if c not in snap.columns:
                     snap = snap.with_columns(pl.lit(None).alias(c))
             snap = snap.select([
-                pl.col('day').cast(pl.Date),
-                pl.col('ident').cast(pl.Utf8),
-                pl.col('ticker_tv').cast(pl.Utf8),
-                pl.col('type').cast(pl.Utf8),
-                pl.col('exchange').cast(pl.Utf8),
-                pl.col('sector').cast(pl.Utf8),
-                pl.col('industry').cast(pl.Utf8),
-                pl.col('close').cast(pl.Float64, strict=False),
-                pl.col('average_volume_30d_calc').cast(pl.Float64, strict=False),
-                pl.col('market_cap_basic').cast(pl.Float64, strict=False),
+                pl.col(c).cast(dt, strict=False) if dt in (pl.Float64, pl.Int64) else pl.col(c).cast(dt)
+                for c, dt in TV_1D_SCHEMA.items()
             ])
 
             if out_path.exists():

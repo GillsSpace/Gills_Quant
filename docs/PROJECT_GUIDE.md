@@ -17,6 +17,7 @@ graph TD
         DR["logic/DataReader.py - Static Lazy Reader & Tiered Panel (DR, Panel)"]
         DM["logic/DataManager.py - Ingestion, Compaction & Inventory Driver"]
         UM["logic/UniverseManager.py - Universe Engine"]
+        Schemas["logic/lib_schemas.py - Canonical Schemas & Literal Types"]
         Parq["logic/lib_parquet.py - Atomic Parquet & SHA256 Engine"]
         Edgar["logic/lib_edgar.py - SEC EDGAR PIT XBRL Engine"]
         Clients["logic/lib_clients.py - Schwab/Alpaca/Polygon Clients"]
@@ -58,7 +59,8 @@ Every module in `logic/` follows a strict two-tier naming convention (`UpperCase
 | **`logic/DataReader.py`** | **Lakehouse Query & Matrix Driver (`DR`, `DataReader`, `Panel`)**: Pure `@staticmethod`, lazy-by-default (`fmt='lazy'|'polars'|'pandas'`) reader across `staging/`, `months/`, and `historic_daily/`. Key methods: `DR.return_schwab_5m()`, `DR.return_schwab_1d()`, `DR.return_schwab_1d_historic()`, `DR.return_tradingview_1d()`, `DR.return_edgar()`, `DR.return_actions()`, `DR.return_latest_schwab_5m()`, `DR.build_panel_5m()`, `DR.build_panel_1d()`, `DR.build_panel_1d_historic()`, `DR.fetch_daily_live()`. |
 | **`logic/DataManager.py`** | **Ingestion, Compaction & Inventory Driver**: Orchestrates atomic 5m staging ticks, daily fundamentals, corporate action enrichment, EOD daily bar appends, `compact_staging_days()`, `compact_month()`, intraday gap backfills, and `available_days('5m'|'1d')`. |
 | **`logic/UniverseManager.py`** | **Universe Engine**: Scans TradingView criteria (auto-sharding across exchanges when `>10,000` symbols) to regenerate `universes/u00.csv`, `universes/u00_long.csv`, and daily `universe_1d.parquet` snapshots. |
-| **`logic/lib_parquet.py`** | **Parquet Lakehouse Engine**: Canonical schemas (`46` `qVar`s, `83` `fVar`s), extended-hours `0.0` sentinel sanitization, `bar_volume_5m` delta computation, bounded-RAM symbol-batch streaming compaction, actual-price candle un-adjustment, and `SHA256SUMS` manifests. |
+| **`logic/lib_schemas.py`** | **Canonical Schemas & Types**: Leaf module holding all Parquet schemas (`QUOTES_5M_SCHEMA`, `FUNDAMENTALS_1D_SCHEMA`, `BARS_1D_SCHEMA`, `CORPORATE_ACTIONS_SCHEMA`, `TV_1D_SCHEMA`, `EDGAR_SCHEMA`), `Literal`/union type aliases (`QuoteVar`, `FundamentalVar`, `TradingViewVar`, `EdgarVar`, `Panel5mVar`, `AdjustMode`, `ReturnFmt`, etc.), and semantic variable sets. |
+| **`logic/lib_parquet.py`** | **Parquet Lakehouse Engine**: Atomic Zstd Parquet serialization (`atomic_write_parquet`), extended-hours `0.0` sentinel sanitization, `bar_volume_5m` delta computation, bounded-RAM symbol-batch streaming compaction, actual-price candle un-adjustment, and `SHA256SUMS` manifests. |
 | **`logic/lib_clients.py`** | **API Client Factory**: Initializes authenticated SDK/REST clients using `secrets/keys.json` and `secrets/tokens.db` (Schwab, Alpaca, Polygon/Massive) and read-only token/health diagnostics. |
 | **`logic/lib_dynamic_filters.py`** | **Dynamic Universe Filter DSL (`DF`, `F`)**: Point-in-time daily and lagged intraday screening expressions (`where`, `top_n`) compiled directly against `Panel` into zero-lookahead `UniverseMask` objects. |
 | **`logic/lib_edgar.py`** | **SEC EDGAR Engine**: Official SEC Ticker-to-CIK mapping (`10,348+` symbols), paginated SEC EFTS + Atom RSS filing detection, and duration-separated (`Q` 3m vs `FY` 12m) XBRL extraction into monthly and 18-year PIT Parquet stores. |

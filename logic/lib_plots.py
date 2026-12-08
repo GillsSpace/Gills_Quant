@@ -9,11 +9,13 @@ Provides Matplotlib plotting utilities for the Unified Parquet Lakehouse
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal, Sequence
+from typing import Sequence
 
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 import numpy as np
+
+from logic.lib_schemas import AdjustMode
 
 
 def _plot_panel_series(
@@ -57,7 +59,7 @@ def plot_day(
     rth: bool = True,
     start_time: str | None = None,
     end_time: str | None = None,
-    adjust: bool | Literal['none', 'split', 'total_return'] = True,
+    adjust: bool | AdjustMode = True,
     connect_gaps: bool = False,
     reader=None,
     show: bool = True,
@@ -97,7 +99,7 @@ def plot_range(
     rth: bool = True,
     start_time: str | None = None,
     end_time: str | None = None,
-    adjust: bool | Literal['none', 'split', 'total_return'] = True,
+    adjust: bool | AdjustMode = True,
     connect_gaps: bool = False,
     reader=None,
     show: bool = True,
