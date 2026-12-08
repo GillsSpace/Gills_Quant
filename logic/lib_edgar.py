@@ -17,7 +17,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = ROOT_DIR / 'universes'
 TICKER_CIK_CACHE_FILE = CACHE_DIR / 'sec_ticker_cik.json'
 TODAYS_FILING_SYMBOLS_FILE = CACHE_DIR / 'todays_filing_symbols.json'
-CURRENT_EDGAR_PARQUET_FILE = ROOT_DIR / 'data' / 'current' / 'current_edgar_data.parquet'
+CURRENT_EDGAR_PARQUET_FILE = ROOT_DIR / 'data' / 'reference' / 'current_edgar_data.parquet'
 
 REFERENCE_DIR = ROOT_DIR / 'data' / 'reference'
 TICKER_CIK_PARQUET_FILE = REFERENCE_DIR / 'sec_ticker_cik.parquet'
@@ -853,7 +853,7 @@ def rebuild_current_edgar_data_file(universe_symbols: list | None = None, max_re
         df.write_parquet(tmp_cur, compression='zstd', compression_level=3)
         os.replace(tmp_cur, CURRENT_EDGAR_PARQUET_FILE)
 
-    if hist_rows and CURRENT_EDGAR_PARQUET_FILE.resolve() == (ROOT_DIR / 'data' / 'current' / 'current_edgar_data.parquet').resolve():
+    if hist_rows and CURRENT_EDGAR_PARQUET_FILE.resolve() == (ROOT_DIR / 'data' / 'reference' / 'current_edgar_data.parquet').resolve():
         hist_df = rows_to_edgar_df(hist_rows)
         EDGAR_FILINGS_ALL_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp_all = EDGAR_FILINGS_ALL_FILE.with_name(f"{EDGAR_FILINGS_ALL_FILE.name}.{os.getpid()}.tmp")
@@ -938,7 +938,7 @@ def update_current_edgar_data_file(
     os.replace(tmp_cur, CURRENT_EDGAR_PARQUET_FILE)
 
     # Also upsert multi-year history & current month's self-contained edgar_filings.parquet when running on live path
-    if new_hist_rows and CURRENT_EDGAR_PARQUET_FILE.resolve() == (ROOT_DIR / 'data' / 'current' / 'current_edgar_data.parquet').resolve():
+    if new_hist_rows and CURRENT_EDGAR_PARQUET_FILE.resolve() == (ROOT_DIR / 'data' / 'reference' / 'current_edgar_data.parquet').resolve():
         delta_hist = rows_to_edgar_df(new_hist_rows)
         if EDGAR_FILINGS_ALL_FILE.exists():
             updated_syms = list(updates_dict.keys())

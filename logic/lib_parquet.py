@@ -560,7 +560,7 @@ def compact_day(
             atomic_write_parquet(combined, daily_out, row_group_size=100_000)
 
     if prune_old_staging and paths['staging'].exists():
-        cutoff = (datetime.now().date() - timedelta(days=1)).strftime('%Y-%m-%d')
+        cutoff = datetime.now().date().strftime('%Y-%m-%d')
         for child in paths['staging'].iterdir():
             if child.is_dir() and len(child.name) == 10 and child.name < cutoff:
                 compacted_check = paths['months'] / child.name[:7] / 'daily' / f"{child.name}.parquet"

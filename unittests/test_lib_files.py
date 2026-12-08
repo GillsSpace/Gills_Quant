@@ -59,8 +59,9 @@ class TestLibFiles(unittest.TestCase):
         self.assertEqual(s2["cron_status"]["sec_rss_filings"], "Completed")
 
     def test_reset_daily_status_logic(self):
-        """Test reset_daily_status shifts filings, resets flags, and resets cron matrix."""
+        """Test reset_daily_status shifts filings, resets flags, prunes legacy keys, and resets cron matrix."""
         initial_data = {
+            "u00_symbols_count": 9800,
             "hot_db_symbols_count": 9800,
             "edgar_filings_symbols_today": 42,
             "edgar_filings_symbols_yesterday": 10,
@@ -70,7 +71,9 @@ class TestLibFiles(unittest.TestCase):
                 "sec_ticker_cik_map": "Completed",
                 "sec_rss_filings": "Completed",
                 "sec_xbrl_facts": "Completed",
-                "daily_fundamentals": "Completed"
+                "daily_fundamentals": "Completed",
+                "fundamental_retry": "Completed",
+                "retention_trim": "Scheduled",
             }
         }
         with open(self.status_file, 'w') as f:
@@ -104,8 +107,11 @@ class TestLibFiles(unittest.TestCase):
         self.assertEqual(res['cron_status']['monthly_compaction'], 'Scheduled')
         self.assertEqual(res['cron_status']['daily_notification'], 'Scheduled')
 
-        # Check persistent fields preserved
-        self.assertEqual(res['hot_db_symbols_count'], 9800)
+        # Check persistent fields preserved & legacy keys pruned
+        self.assertEqual(res['u00_symbols_count'], 9800)
+        self.assertNotIn('hot_db_symbols_count', res)
+        self.assertNotIn('fundamental_retry', res['cron_status'])
+        self.assertNotIn('retention_trim', res['cron_status'])
 
         # Check filing cache cleared
         with open(self.filings_file, 'r') as f:

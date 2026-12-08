@@ -19,6 +19,9 @@ DEFAULT_CRON_STATUS = {
     "daily_notification": "Scheduled",
 }
 
+LEGACY_CRON_KEYS = {"fundamental_retry", "retention_trim", "monthly_cold_backup"}
+LEGACY_STATUS_KEYS = {"hot_db_symbols_count", "hot_db_disk_size_mb", "hot_db_active_days_count"}
+
 DEFAULT_CONFIG = {
     "zip_code_of_user": "00000",
     "timezone": "America/New_York",
@@ -132,11 +135,14 @@ def reset_daily_status(base_path: str | Path | None = None):
             data["edgar_filings_symbols_today"] = 0
             data["fundamental_data_pulled_today"] = False
 
+            for legacy_k in LEGACY_STATUS_KEYS:
+                data.pop(legacy_k, None)
+
             new_cron = DEFAULT_CRON_STATUS.copy()
             prev_cron = data.get("cron_status")
             if isinstance(prev_cron, dict):
                 for k in prev_cron:
-                    if k not in new_cron:
+                    if k not in new_cron and k not in LEGACY_CRON_KEYS:
                         new_cron[k] = "Scheduled"
             data["cron_status"] = new_cron
             data["last_updated_at"] = datetime.now().isoformat()

@@ -64,3 +64,21 @@ Never conflate 5-minute intraday quote storage with multi-decade daily bar histo
 - **Read / Query (`DataReader` / `db`)**: Pure columnar & matrix reader returning Polars `DataFrame`s for single-table reads and `Panel` for multi-variable aligned tensors.
 - **Matrix Container (`Panel`)**: Single aligned `(T, N)` container with `.to_polars()`, `.to_pandas()`, `.to_numpy()`, `.slice_window()`, and lazy `.to_xarray()`.
 - **Backtesting (`Backtester` + `BacktestDataContext`)**: Zero-copy NumPy cursor over `Panel` + boolean `UniverseMask` (strict zero-lookahead `<= t_idx`).
+
+---
+
+## 7. Known Data Caveats & Guardrails
+
+Keep these vendor/table quirks in mind in all research, notebooks, and production strategies:
+
+1. **`bars_1d.parquet` vendor artifacts (`schwab_hist_unadj`)**:
+   - Historical unadjusted daily data contains ~54k legacy micro-cap/SPAC rows where `close <= 0` (including negative values caused by vendor dividend-subtraction back-adjustment on expired/low-priced names) and 6 historical rows (`2017-07-03`) where `low > high`.
+   - Always guard return and log-price calculations with `(close > 0)` (and positive-price masks) when scanning across the full historical universe.
+2. **Schwab `fundamental.fundLeverageFactor` is stored in percent**:
+   - `100.0` means **1x unleveraged** (e.g., `SPY`, `QQQ`), `300.0` means **3x**, `-300.0` means **-3x**, and `0.0` is reported for equities (`AAPL`, `MSFT`). Divide by `100.0` when `abs(val) >= 50.0` for display as leverage multiple.
+3. **`edgar_filings` comparative `period_end` rows per accession (`accn`)**:
+   - XBRL company-facts extraction emits multiple comparative `period_end` rows under the same `(ident, accn, filed_date)` (e.g. current quarter plus prior-year comparative quarter/balance-sheet snapshot).
+   - Always deduplicate or take the latest `period_end` per `(ident, filed_date)` (or use `db.panel_1d()` / `join_asof(..., strategy='backward')` ordered by `(filed_date, period_end)`) so point-in-time joins never multiply rows or pull blank prior-year comparatives.
+4. **5m Intraday vs. 1d Historic Survivorship Rules**:
+   - Looping directly over `5m` data (`quotes()`, `panel()`) only sees active `u00` tickers at that timestamp (survivorship-bias-free).
+   - Looping over `1d` historic data (`bars_1d()`, `panel_1d()`) requires explicit point-in-time inclusion masks (`universe_1d` or `DynamicFilter` price/liquidity/market-cap rules).

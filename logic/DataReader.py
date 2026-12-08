@@ -381,6 +381,39 @@ class DataReader:
                     return float(val)
         return None
 
+    @staticmethod
+    def _reject_date_as_arg(val: Any, arg_name: str) -> None:
+        if val is None:
+            return
+        items = [val] if isinstance(val, str) else list(val)
+        for item in items:
+            s = str(item).strip()
+            if (
+                len(s) == 10
+                and s[4:5] == '-'
+                and s[7:8] == '-'
+                and s[:4].isdigit()
+                and s[5:7].isdigit()
+                and s[8:10].isdigit()
+            ):
+                raise ValueError(
+                    f"Received date string '{s}' for parameter '{arg_name}'. "
+                    "Pass date bounds using keyword arguments start=... / end=... (e.g. start='2026-12-07')."
+                )
+
+    @staticmethod
+    def _resolve_ident_alias(
+        ident: str | Sequence[str] | None,
+        idents: str | Sequence[str] | None,
+    ) -> list[str] | None:
+        if ident is not None and idents is not None:
+            raise ValueError("Pass either 'ident' or 'idents', not both.")
+        raw = idents if idents is not None else ident
+        if raw is None:
+            return None
+        DataReader._reject_date_as_arg(raw, 'idents' if idents is not None else 'ident')
+        return [raw] if isinstance(raw, str) else list(raw)
+
     # ------------------------------------------------------------------
     # Core 5-Minute & Daily Readers
     # ------------------------------------------------------------------
@@ -395,6 +428,7 @@ class DataReader:
         start_time: str | None = None,
         end_time: str | None = None,
         freq: str = '5m',
+        idents: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         import re as _re
         f_norm = str(freq).lower().strip()
@@ -424,10 +458,9 @@ class DataReader:
 
         req_vars: list[str] | None = None
         if vars is not None:
+            self._reject_date_as_arg(vars, 'vars')
             req_vars = [vars] if isinstance(vars, str) else list(vars)
-        req_idents: list[str] | None = None
-        if ident is not None:
-            req_idents = [ident] if isinstance(ident, str) else list(ident)
+        req_idents = self._resolve_ident_alias(ident, idents)
 
         base_keys = ['day', 'time', 'ts', 'ident']
         read_cols = None
@@ -515,6 +548,7 @@ class DataReader:
         ident: str | Sequence[str] | None = None,
         start: str | None = None,
         end: str | None = None,
+        idents: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         p = self.paths()
         f_files = sorted(p['months'].glob('*/fundamentals_1d.parquet')) if p['months'].exists() else []
@@ -523,7 +557,7 @@ class DataReader:
 
         s_dt = date.fromisoformat(start[:10]) if start else None
         e_dt = date.fromisoformat(end[:10]) if end else None
-        req_idents = ([ident] if isinstance(ident, str) else list(ident)) if ident is not None else None
+        req_idents = self._resolve_ident_alias(ident, idents)
 
         lf = pl.scan_parquet(f_files)
         if s_dt:
@@ -534,6 +568,7 @@ class DataReader:
             lf = lf.filter(pl.col('ident').is_in(req_idents))
 
         if vars is not None:
+            self._reject_date_as_arg(vars, 'vars')
             v_list = [vars] if isinstance(vars, str) else list(vars)
             schema_names = set(lf.collect_schema().names())
             want = list(dict.fromkeys(['day', 'ident'] + [v for v in v_list if v in schema_names]))
@@ -547,6 +582,7 @@ class DataReader:
         start: str | None = None,
         end: str | None = None,
         use_all_history: bool = False,
+        idents: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         p = self.paths()
         all_ca = p['historic_daily'] / 'corporate_actions_all.parquet'
@@ -560,13 +596,13 @@ class DataReader:
             from logic.lib_parquet import CORPORATE_ACTIONS_SCHEMA
             return pl.DataFrame(schema=CORPORATE_ACTIONS_SCHEMA)
 
+        req_idents = self._resolve_ident_alias(ident, idents)
         lf = pl.scan_parquet(ca_files)
         if start:
             lf = lf.filter(pl.col('ex_date') >= date.fromisoformat(start[:10]))
         if end:
             lf = lf.filter(pl.col('ex_date') <= date.fromisoformat(end[:10]))
-        if ident is not None:
-            req_idents = [ident] if isinstance(ident, str) else list(ident)
+        if req_idents is not None:
             lf = lf.filter(pl.col('ident').is_in(req_idents))
         return lf.collect().unique(subset=['ex_date', 'ident', 'action_type'], keep='last').sort(['ex_date', 'ident'])
 
@@ -576,8 +612,10 @@ class DataReader:
         as_of_end: str | None = None,
         period_type: str = 'Q',
         use_all_history: bool = False,
+        idents: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         p = self.paths()
+        req_idents = self._resolve_ident_alias(ident, idents)
         all_ed = p['historic_daily'] / 'edgar_filings_all.parquet'
         if use_all_history and all_ed.exists():
             files = [all_ed]
@@ -592,8 +630,7 @@ class DataReader:
                 lf = lf.filter(pl.col('period_type') == period_type)
             if as_of_end:
                 lf = lf.filter(pl.col('filed_date') <= date.fromisoformat(as_of_end[:10]))
-            if ident is not None:
-                req_idents = [ident] if isinstance(ident, str) else list(ident)
+            if req_idents is not None:
                 lf = lf.filter(pl.col('ident').is_in(req_idents))
             return (
                 lf.collect()
@@ -601,12 +638,11 @@ class DataReader:
                 .sort(['ident', 'filed_date', 'period_end'])
             )
 
-        # Fallback to legacy data/current/current_edgar_data.parquet snapshot if monthly/all not built yet
-        legacy_cur = self.data_path / 'current' / 'current_edgar_data.parquet'
-        if legacy_cur.exists():
-            df = pl.read_parquet(legacy_cur)
-            if ident is not None and 'ident' in df.columns:
-                req_idents = [ident] if isinstance(ident, str) else list(ident)
+        # Fallback to snapshot in data/reference/current_edgar_data.parquet if monthly/all not built yet
+        ref_cur = self.data_path / 'reference' / 'current_edgar_data.parquet'
+        if ref_cur.exists():
+            df = pl.read_parquet(ref_cur)
+            if req_idents is not None and 'ident' in df.columns:
                 df = df.filter(pl.col('ident').is_in(req_idents))
             rename_map = {c: f'fundamental.{c}' for c in ALL_EDGAR_METRIC_COLS if c in df.columns}
             if rename_map:
@@ -621,12 +657,14 @@ class DataReader:
         ident: str | Sequence[str] | None = None,
         start: str | None = None,
         end: str | None = None,
+        idents: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         """
         Reads raw 20-year ACTUAL (unadjusted as-traded) daily OHLCV rows from
         `data/historic_daily/bars_1d.parquet` with predicate pushdown.
         """
         from logic.lib_parquet import BARS_1D_SCHEMA
+        req_idents = self._resolve_ident_alias(ident, idents)
         bars_file = self.paths()['historic_daily'] / 'bars_1d.parquet'
         if not bars_file.exists():
             return pl.DataFrame(schema=BARS_1D_SCHEMA)
@@ -635,8 +673,7 @@ class DataReader:
             lf = lf.filter(pl.col('day') >= date.fromisoformat(start[:10]))
         if end:
             lf = lf.filter(pl.col('day') <= date.fromisoformat(end[:10]))
-        if ident is not None:
-            req_idents = [ident] if isinstance(ident, str) else list(ident)
+        if req_idents is not None:
             lf = lf.filter(pl.col('ident').is_in(req_idents))
         return lf.collect().sort(['day', 'ident'])
 
@@ -646,11 +683,13 @@ class DataReader:
         start: str | None = None,
         end: str | None = None,
         asset_type: Literal['all', 'stocks', 'funds'] = 'all',
+        idents: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         """
         Reads daily point-in-time `u00` universe snapshots (`sector`, `industry`, `type`,
         `exchange`, `market_cap_basic`, `average_volume_30d_calc`) across `data/months/*/universe_1d.parquet`.
         """
+        req_idents = self._resolve_ident_alias(ident, idents)
         p = self.paths()
         u_files = sorted(p['months'].glob('*/universe_1d.parquet')) if p['months'].exists() else []
         if not u_files:
@@ -660,8 +699,7 @@ class DataReader:
             lf = lf.filter(pl.col('day') >= date.fromisoformat(start[:10]))
         if end:
             lf = lf.filter(pl.col('day') <= date.fromisoformat(end[:10]))
-        if ident is not None:
-            req_idents = [ident] if isinstance(ident, str) else list(ident)
+        if req_idents is not None:
             lf = lf.filter(pl.col('ident').is_in(req_idents))
         at_norm = self._normalize_asset_type(asset_type)
         if at_norm in ('stocks', 'funds'):
@@ -760,10 +798,13 @@ class DataReader:
         adjust: bool = True,
         asset_type: Literal['all', 'stocks', 'funds'] = 'all',
         as_of_day: str | None = None,
+        ident: str | Sequence[str] | None = None,
     ) -> Panel:
+        self._reject_date_as_arg(vars, 'vars')
         var_list = [vars] if isinstance(vars, str) else list(vars)
         at_norm = self._normalize_asset_type(asset_type)
-        target_idents = sorted(idents) if idents is not None else self.available_idents(start=start, end=end, asset_type=at_norm)
+        resolved_arg = self._resolve_ident_alias(ident, idents)
+        target_idents = sorted(resolved_arg) if resolved_arg is not None else self.available_idents(start=start, end=end, asset_type=at_norm)
         if not target_idents:
             return Panel({v: np.empty((0, 0)) for v in var_list}, np.array([]), [])
 
@@ -924,12 +965,14 @@ class DataReader:
         edgar_period: Literal['Q', 'FY'] = 'Q',
         asset_type: Literal['all', 'stocks', 'funds'] = 'all',
         as_of_day: str | None = None,
+        ident: str | Sequence[str] | None = None,
     ) -> Panel:
         """
         Loads 20-year daily actual-price OHLCV (`data/historic_daily/bars_1d.parquet`) paired seamlessly
         with 18-year point-in-time SEC EDGAR fundamentals (`edgar_filings_all.parquet`) and
         20-year splits & cash dividends (`corporate_actions_all.parquet`).
         """
+        self._reject_date_as_arg(vars, 'vars')
         var_list = [vars] if isinstance(vars, str) else list(vars)
         at_norm = self._normalize_asset_type(asset_type)
         p = self.paths()
@@ -937,7 +980,7 @@ class DataReader:
         if not bars_file.exists():
             return Panel({v: np.empty((0, 0)) for v in var_list}, np.array([]), [])
 
-        resolved_idents = list(idents) if idents is not None else None
+        resolved_idents = self._resolve_ident_alias(ident, idents)
         if resolved_idents is None and at_norm != 'all':
             resolved_idents = self.available_idents(start=start, end=end, asset_type=at_norm)
         elif resolved_idents is not None and at_norm != 'all':

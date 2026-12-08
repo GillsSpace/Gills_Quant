@@ -107,14 +107,14 @@
                                     <span class="quant-data-label" style="color: var(--accent-blue);" data-tooltip="5-minute quote table updated 24/7 across active u00 symbols (naturally survivorship-bias-free).">5m Quotes (quotes_5m)</span>
                                     <span class="quant-data-val">{{ db_info.num_days }}d × {{ db_info.num_times }}t × {{ db_info.num_qvars }} cols</span>
                                 </div>
-                                <span style="font-size: 0.75rem; color: var(--card-sub-color); font-family: var(--font-mono);">Keys: [day, time, ident] (+ ts datetime)</span>
+                                <span style="font-size: 0.75rem; color: var(--card-sub-color); font-family: var(--font-mono);">Dims: day × time × vars × ident (or ts × vars × ident)</span>
                             </div>
                             <div class="quant-data-row" style="flex-direction: column; align-items: flex-start; gap: 0.25rem; margin-top: 0.4rem;">
                                 <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
                                     <span class="quant-data-label" style="color: var(--accent-gold);" data-tooltip="Daily Schwab fundamentals (04:00 AM) paired with 20-year unadjusted daily OHLCV (bars_1d).">1d Fundamentals &amp; bars_1d</span>
                                     <span class="quant-data-val">{{ db_info.num_idents }}s × {{ db_info.num_fvars }} fund cols</span>
                                 </div>
-                                <span style="font-size: 0.75rem; color: var(--card-sub-color); font-family: var(--font-mono);">Keys: [day, ident] (+ OHLCV)</span>
+                                <span style="font-size: 0.75rem; color: var(--card-sub-color); font-family: var(--font-mono);">Dims: day × vars × ident</span>
                             </div>
                         </div>
                     </div>
@@ -350,7 +350,7 @@
                             </div>
                             <div class="quant-data-row">
                                 <span class="quant-data-label" data-tooltip="Local Parquet cache storing parsed SEC XBRL balance sheet, income statement, and cash flow facts.">XBRL Parquet Cache Engine</span>
-                                <span class="quant-data-val">data/current/current_edgar_data.parquet</span>
+                                <span class="quant-data-val">data/reference/current_edgar_data.parquet</span>
                             </div>
                         </div>
                     </div>

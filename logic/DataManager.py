@@ -20,14 +20,13 @@ from logic.DataReader import DataReader
 class DataManager:
 
     data_path = Path(__file__).resolve().parent.parent / 'data'
-    current_path = data_path / 'current'
-    current_edgar_file = current_path / 'current_edgar_data.parquet'
-
     # Unified Parquet Lakehouse directories
     staging_path = data_path / 'staging'
     months_path = data_path / 'months'
     historic_daily_path = data_path / 'historic_daily'
     reference_path = data_path / 'reference'
+    current_path = reference_path
+    current_edgar_file = reference_path / 'current_edgar_data.parquet'
 
     log_path = Path(__file__).resolve().parent.parent / 'logs'
 
