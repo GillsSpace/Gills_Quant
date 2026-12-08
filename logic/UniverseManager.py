@@ -1,7 +1,9 @@
+import ast
+import json
 import os
 import re
 import time as tm
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -26,7 +28,26 @@ class UniverseManager:
         'ZTEST',  # NASDAQ/UTP exchange test ticker
         'ZTST',   # Cboe/BATS exchange test ticker
         'NTEST',  # NYSE consolidated tape test ticker
+        'ATEST',  # NYSE American exchange test ticker
+        'CTEST',  # CTA/consolidated tape test ticker
+        'PTEST',  # NYSE Arca exchange test ticker
+        'CBOET',  # Cboe exchange test ticker
+        'ZZZTT',  # CTA/AMEX test symbol
+        'ZVZZT',  # NASDAQ test symbol
+        'ZWZZT',  # NASDAQ test symbol
+        'ZXZZT',  # NASDAQ test symbol
+        'ZAZZT',  # CTA test symbol
+        'ZBZZT',  # CTA test symbol
+        'ZCZZT',  # CTA test symbol
+        'ZIEXT',  # IEX test symbol
+        'ZEXIT',  # IEX test symbol
+        'ZJZZT',  # NASDAQ test symbol
+        'ZVZZC',  # NASDAQ test symbol
+        'ZWZZC',  # NASDAQ test symbol
     ]
+    universe_excluded_pattern = r'^(?:[A-Z]?TEST|Z[A-Z]ZZ[A-Z]|ZZZT[A-Z]?)$'
+    stale_invalid_min_days: int = 3
+    stale_invalid_cooldown_days: int = 30
 
     universe_dict = {
         "u00": {
@@ -44,19 +65,36 @@ class UniverseManager:
     }
 
     @staticmethod
-    def _clean_symbol(s: str) -> str:
+    def _clean_symbol(s: str, from_tv: bool = False) -> str:
+        """
+        Normalize ticker formatting into Schwab slash notation (`.` -> `/`, `/P*` -> `/PR*`).
+
+        When ``from_tv=True``, TradingView's single-letter preferred prefix (``/P``) is expanded
+        while preserving Series R preferreds (e.g. ``C/PR`` -> ``C/PRR``) and keeping already
+        expanded ``/PR<letter>`` tickers idempotent. External callers use ``from_tv=False``
+        so an already-Schwab ``TFIN/PR`` is not double-prefixed.
+        """
         if not isinstance(s, str):
             return s
-        s = re.sub(r'/P(?!R)([^/]*)', r'/PR\1', s)
+        if from_tv:
+            s = re.sub(r'/P(?!R[A-Za-z])([^/]*)', r'/PR\1', s)
+        else:
+            s = re.sub(r'/P(?!R)([^/]*)', r'/PR\1', s)
         return s.replace('.', '/')
 
     @staticmethod
     def _clean_ticker_df(df: pl.DataFrame) -> pl.DataFrame:
         if not df.is_empty() and 'name' in df.columns:
             df = df.with_columns(
-                pl.col('name').map_elements(UniverseManager._clean_symbol, return_dtype=pl.String).alias('name')
+                pl.col('name').map_elements(
+                    lambda s: UniverseManager._clean_symbol(s, from_tv=True),
+                    return_dtype=pl.String,
+                ).alias('name')
             )
-            df = df.filter(~pl.col('name').is_in(UniverseManager.universe_excluded_idents))
+            df = df.filter(
+                ~pl.col('name').is_in(UniverseManager.universe_excluded_idents)
+                & ~pl.col('name').str.contains(UniverseManager.universe_excluded_pattern)
+            )
         return df
 
     @staticmethod
@@ -206,6 +244,85 @@ class UniverseManager:
         }
 
     @staticmethod
+    def get_stale_invalid_symbols(min_days: int | None = None, as_of: date | None = None) -> set[str]:
+        """
+        Inspect recent ``symbol_errors__MM_YYYY.log`` files and return symbols that
+        failed Schwab quotes on every logged day across the last ``min_days`` consecutive
+        days ending on ``as_of``.
+        """
+        days_req = UniverseManager.stale_invalid_min_days if min_days is None else int(min_days)
+        if days_req <= 0:
+            return set()
+        target_day = now_et().date() if as_of is None else as_of
+        cutoff_day = target_day - timedelta(days=days_req + 1)
+
+        log_paths: list[Path] = []
+        if target_day.day <= days_req + 2:
+            prev_month_last = target_day.replace(day=1) - timedelta(days=1)
+            log_paths.append(UniverseManager.log_base_path / f"symbol_errors__{prev_month_last:%m_%Y}.log")
+        log_paths.append(UniverseManager.log_base_path / f"symbol_errors__{target_day:%m_%Y}.log")
+
+        line_re = re.compile(r'^(\d{4}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}\s+-\s+Errors for symbols:\s+(\[.*\])$')
+        day_to_syms: dict[date, set[str]] = {}
+
+        for lp in log_paths:
+            if not lp.exists():
+                continue
+            try:
+                lines = lp.read_text(encoding='utf-8', errors='replace').splitlines()
+            except Exception:
+                continue
+            for line in lines:
+                m = line_re.match(line.strip())
+                if not m:
+                    continue
+                try:
+                    d_val = date.fromisoformat(m.group(1))
+                    if not (cutoff_day <= d_val <= target_day):
+                        continue
+                    parsed = ast.literal_eval(m.group(2))
+                    if isinstance(parsed, (list, tuple, set)):
+                        day_to_syms[d_val] = {str(s) for s in parsed if s}
+                except Exception:
+                    continue
+
+        days = sorted(day_to_syms.keys())
+        if len(days) < days_req or days[-1] != target_day:
+            return set()
+        return set.intersection(*(day_to_syms[d] for d in days[-days_req:]))
+
+    @staticmethod
+    def _load_suppressed_invalid_symbols() -> dict[str, str]:
+        path = UniverseManager.universe_folder_path / "stale_invalid_symbols.json"
+        if not path.exists():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if k and v}
+        except Exception:
+            pass
+        return {}
+
+    @staticmethod
+    def _save_suppressed_invalid_symbols(suppressed: dict[str, str]) -> None:
+        path = UniverseManager.universe_folder_path / "stale_invalid_symbols.json"
+        if not suppressed and not path.exists():
+            return
+        UniverseManager.universe_folder_path.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            tmp_path.write_text(json.dumps(suppressed, indent=2, sort_keys=True) + "\n", encoding='utf-8')
+            os.replace(tmp_path, path)
+        except Exception:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except Exception:
+                    pass
+            raise
+
+    @staticmethod
     def regen_csv(universe_code: str):
         """
         Regenerates the CSV files for the given universe code.
@@ -249,7 +366,34 @@ class UniverseManager:
         
         if not combined_df.is_empty():
             combined_df = combined_df.unique(subset=['name'], keep='first').sort('name')
-        
+
+        now_dt = now_et()
+        today_dt = now_dt.date()
+        today_str = today_dt.isoformat()
+        suppressed = UniverseManager._load_suppressed_invalid_symbols()
+        current_names = set(combined_df['name'].to_list()) if not combined_df.is_empty() and 'name' in combined_df.columns else set()
+
+        active_suppressed: dict[str, str] = {}
+        for sym, d_str in suppressed.items():
+            if sym not in current_names:
+                continue
+            try:
+                added_dt = date.fromisoformat(str(d_str)[:10])
+                if (today_dt - added_dt).days < UniverseManager.stale_invalid_cooldown_days:
+                    active_suppressed[sym] = added_dt.isoformat()
+            except Exception:
+                continue
+
+        newly_stale = UniverseManager.get_stale_invalid_symbols(as_of=today_dt) & current_names
+        for sym in newly_stale:
+            active_suppressed.setdefault(sym, today_str)
+
+        pruned_stale = sorted(current_names & set(active_suppressed.keys()))
+        if pruned_stale and not combined_df.is_empty():
+            combined_df = combined_df.filter(~pl.col('name').is_in(pruned_stale))
+
+        UniverseManager._save_suppressed_invalid_symbols(active_suppressed)
+
         UniverseManager.universe_folder_path.mkdir(parents=True, exist_ok=True)
         if not combined_df.is_empty():
             combined_df.write_csv(long_csv_path)
@@ -264,7 +408,6 @@ class UniverseManager:
         added_stocks = list(set(after_stocks_list) - set(before_stocks_list))
         removed_stocks = list(set(before_stocks_list) - set(after_stocks_list))
 
-        now_dt = now_et()
         current_month = now_dt.strftime('%m_%Y')
         log_dir = UniverseManager.log_base_path / f"universe_change__{current_month}.log"
         UniverseManager.log_base_path.mkdir(parents=True, exist_ok=True)
@@ -274,7 +417,13 @@ class UniverseManager:
                 f.write(f"{timestamp} - Added {len(added_stocks)} symbols: {', '.join(str(s) for s in sorted(added_stocks))}\n")
             if removed_stocks:
                 f.write(f"{timestamp} - Removed {len(removed_stocks)} symbols: {', '.join(str(s) for s in sorted(removed_stocks))}\n")
-            if not added_stocks and not removed_stocks:
+            if pruned_stale:
+                f.write(
+                    f"{timestamp} - Pruned {len(pruned_stale)} stale invalid symbols "
+                    f"(failed Schwab quotes >={UniverseManager.stale_invalid_min_days}d): "
+                    f"{', '.join(pruned_stale)}\n"
+                )
+            if not added_stocks and not removed_stocks and not pruned_stale:
                 f.write(f"{timestamp} - No changes in the universe.\n")
 
         print(f"\tNew Universe Size: {len(after_stocks_list)} symbols")
@@ -286,6 +435,8 @@ class UniverseManager:
             print(f"\tRemoved {len(removed_stocks)} symbols: {', '.join(str(s) for s in sorted(removed_stocks))}")
         else:
             print(f"\tRemoved 0 symbols")
+        if pruned_stale:
+            print(f"\tPruned {len(pruned_stale)} stale invalid symbols: {', '.join(pruned_stale)}")
 
         stats = UniverseManager.get_universe_stats(combined_df)
 
@@ -294,6 +445,7 @@ class UniverseManager:
             'new_size': len(after_stocks_list),
             'added': sorted(added_stocks),
             'removed': sorted(removed_stocks),
+            'pruned_stale': pruned_stale,
             'symbols_count': stats['symbols_count'],
             'asset_breakdown': stats['asset_breakdown']
         }

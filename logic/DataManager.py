@@ -206,12 +206,30 @@ class DataManager:
     def _log_error_symbols(error_symbols):
         if not error_symbols:
             return
+        syms = sorted({str(s) for s in error_symbols if s})
+        if not syms:
+            return
         now_dt = now_et()
+        today_str = now_dt.strftime('%Y-%m-%d')
         current_month = now_dt.strftime('%m_%Y')
         log_path = DataManager.log_path / f"symbol_errors__{current_month}.log"
+        payload = f"Errors for symbols: {syms}"
+
+        if log_path.exists():
+            try:
+                size = log_path.stat().st_size
+                with log_path.open('rb') as fb:
+                    fb.seek(max(0, size - 4096))
+                    tail = fb.read().decode('utf-8', errors='replace')
+                last_line = next((ln for ln in reversed(tail.splitlines()) if ln.strip()), '')
+                if last_line.startswith(today_str) and last_line.endswith(payload):
+                    return
+            except Exception:
+                pass
+
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open('a') as f:
-            f.write(f"{now_dt.strftime('%Y-%m-%d %H:%M:%S')} - Errors for symbols: {error_symbols}\n")
+            f.write(f"{now_dt.strftime('%Y-%m-%d %H:%M:%S')} - {payload}\n")
 
     @staticmethod
     def _log_error_categories(missed_categories, category_type: str):

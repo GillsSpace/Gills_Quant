@@ -100,6 +100,26 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertIn("BAD1", (DataManager.log_path / f"symbol_errors__{current_month}.log").read_text())
         self.assertIn("F", (DataManager.log_path / f"category_errors__{current_month}.log").read_text())
 
+    def test_log_error_symbols_deduplicates_same_day(self):
+        """Identical error symbol sets on the same ET date are logged only once."""
+        day1 = datetime(2026, 12, 8, 10, 0, 0)
+        day2 = datetime(2026, 12, 9, 10, 0, 0)
+        log_file = DataManager.log_path / "symbol_errors__12_2026.log"
+
+        with patch("logic.DataManager.now_et", return_value=day1):
+            DataManager._log_error_symbols(["B", "A"])
+            DataManager._log_error_symbols(["A", "B"])  # duplicate same day -> skipped
+            DataManager._log_error_symbols(["A", "C"])  # changed set -> appended
+
+        with patch("logic.DataManager.now_et", return_value=day2):
+            DataManager._log_error_symbols(["A", "C"])  # new ET day -> appended
+
+        lines = [ln for ln in log_file.read_text().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].endswith("Errors for symbols: ['A', 'B']"))
+        self.assertTrue(lines[1].endswith("Errors for symbols: ['A', 'C']"))
+        self.assertTrue(lines[2].startswith("2026-12-09") and lines[2].endswith("Errors for symbols: ['A', 'C']"))
+
     # -------------------------------------------------------------------------
     # 2. 5m Quote Ingestion, Edge Cases & Compaction
     # -------------------------------------------------------------------------

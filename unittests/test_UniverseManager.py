@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch, MagicMock
 import pandas as pd
 import polars as pl
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 # Add the project root to sys.path
 root_path = Path(__file__).resolve().parent.parent
@@ -363,6 +363,110 @@ class TestUniverseManager(unittest.TestCase):
         self.assertIsNone(df)
         self.assertTrue(any("API rate limit exceeded" in err for err in errors))
         self.assertTrue(any("No quotes retrieved" in err for err in errors))
+
+    # -------------------------------------------------------------------------
+    # 6. Series R Preferreds, Test Symbol Filters & Stale Invalid Pruning
+    # -------------------------------------------------------------------------
+    def test_clean_symbol_series_r_and_external_mode(self):
+        """Series R preferreds from TV map /PR -> /PRR while external mode stays idempotent."""
+        self.assertEqual(UniverseManager._clean_symbol("C/PR", from_tv=True), "C/PRR")
+        self.assertEqual(UniverseManager._clean_symbol("PSA/PR", from_tv=True), "PSA/PRR")
+        self.assertEqual(UniverseManager._clean_symbol("TFIN/P", from_tv=True), "TFIN/PR")
+        self.assertEqual(UniverseManager._clean_symbol("BRK/PRA", from_tv=True), "BRK/PRA")
+        self.assertEqual(UniverseManager._clean_symbol("AAPL.A", from_tv=True), "AAPL/A")
+        self.assertEqual(UniverseManager._clean_symbol("TFIN/PR", from_tv=False), "TFIN/PR")
+        self.assertEqual(UniverseManager._clean_symbol("TFIN/PR"), "TFIN/PR")
+
+    @patch("logic.UniverseManager.Query")
+    def test_excluded_test_symbols_and_real_tickers(self, mock_query_cls):
+        """gen_csv excludes exchange test tickers while keeping real DTST and NTST."""
+        raw_data = [
+            0,
+            pd.DataFrame({
+                "name": ["ZZZTT", "ZVZZT", "ZZZTA", "MTEST", "DTST", "NTST", "C/PR"],
+                "sector": [None, None, None, None, "Tech", "Finance", "Finance"],
+                "exchange": ["AMEX", "NASDAQ", "NYSE", "AMEX", "NASDAQ", "NYSE", "NYSE"],
+                "industry": [None, None, None, None, "IT", "REITs", "Banks"],
+                "close": [1.0, 1.0, 1.0, 1.0, 2.3, 18.9, 22.5],
+                "average_volume_30d_calc": [8000, 1000, 1000, 1000, 210000, 1600000, 170000],
+                "market_cap_basic": [None, None, None, None, 5e6, 2e9, 1e11],
+            })
+        ]
+        mock_query_inst = MagicMock()
+        mock_query_inst.select.return_value = mock_query_inst
+        mock_query_inst.where.return_value = mock_query_inst
+        mock_query_inst.limit.return_value = mock_query_inst
+        mock_query_inst.get_scanner_data.return_value = raw_data
+        mock_query_cls.return_value = mock_query_inst
+
+        UniverseManager.gen_csv("u_test")
+        df_short = pl.read_csv(self.universe_dir / "u_test.csv")
+        self.assertEqual(df_short["name"].to_list(), ["C/PRR", "DTST", "NTST"])
+
+    @patch("logic.UniverseManager.now_et")
+    @patch("logic.UniverseManager.Query")
+    def test_regen_csv_prunes_stale_invalid_symbols_without_flapping(self, mock_query_cls, mock_now_et):
+        """regen_csv prunes >=3d stale invalid symbols without flapping and clears after TV drops or cooldown."""
+        base_dt = datetime(2026, 12, 8, 23, 30, 0)
+        mock_now_et.return_value = base_dt
+
+        d0 = (base_dt - timedelta(days=2)).strftime("%Y-%m-%d")
+        d1 = (base_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+        d2 = base_dt.strftime("%Y-%m-%d")
+        log_file = self.log_dir / f"symbol_errors__{base_dt:%m_%Y}.log"
+        log_file.write_text(
+            f"{d0} 12:00:00 - Errors for symbols: ['SOVF', 'OTHER']\n"
+            f"{d1} 12:00:00 - Errors for symbols: ['SOVF']\n"
+            f"{d2} 12:00:00 - Errors for symbols: ['NEW_DELIST', 'SOVF']\n",
+            encoding="utf-8",
+        )
+
+        tv_with_sovf = pd.DataFrame({
+            "name": ["AAPL", "SOVF", "NEW_DELIST"],
+            "sector": ["Tech", "Misc", "Tech"],
+            "exchange": ["NASDAQ", "AMEX", "NASDAQ"],
+            "industry": ["Hardware", "Funds", "Software"],
+            "close": [200.0, 31.7, 5.0],
+            "average_volume_30d_calc": [50000, 7000, 1000],
+            "market_cap_basic": [3e12, None, 1e8],
+        })
+        mock_q = MagicMock()
+        mock_q.select.return_value = mock_q
+        mock_q.where.return_value = mock_q
+        mock_q.limit.return_value = mock_q
+        mock_q.get_scanner_data.return_value = (0, tv_with_sovf)
+        mock_query_cls.return_value = mock_q
+
+        # Run 1: SOVF pruned, NEW_DELIST kept
+        res1 = UniverseManager.regen_csv("u_test")
+        self.assertEqual(res1["pruned_stale"], ["SOVF"])
+        self.assertEqual(pl.read_csv(self.universe_dir / "u_test.csv")["name"].to_list(), ["AAPL", "NEW_DELIST"])
+        stale_file = self.universe_dir / "stale_invalid_symbols.json"
+        self.assertTrue(stale_file.exists())
+        self.assertIn("SOVF", stale_file.read_text())
+
+        # Run 2 (next day, SOVF no longer in error log because it wasn't queried): stays pruned (no flapping)
+        mock_now_et.return_value = base_dt + timedelta(days=1)
+        res2 = UniverseManager.regen_csv("u_test")
+        self.assertEqual(res2["pruned_stale"], ["SOVF"])
+        self.assertEqual(pl.read_csv(self.universe_dir / "u_test.csv")["name"].to_list(), ["AAPL", "NEW_DELIST"])
+
+        # Run 3 (after cooldown expires, no error logs for SOVF): SOVF re-allowed once
+        mock_now_et.return_value = base_dt + timedelta(days=UniverseManager.stale_invalid_cooldown_days)
+        res3 = UniverseManager.regen_csv("u_test")
+        self.assertEqual(res3["pruned_stale"], [])
+        self.assertEqual(pl.read_csv(self.universe_dir / "u_test.csv")["name"].to_list(), ["AAPL", "NEW_DELIST", "SOVF"])
+
+        # Re-suppress SOVF on base_dt, then verify TradingView dropping SOVF clears it from stale_invalid_symbols.json
+        mock_now_et.return_value = base_dt
+        UniverseManager.regen_csv("u_test")
+        self.assertIn("SOVF", stale_file.read_text())
+
+        tv_without_sovf = tv_with_sovf[tv_with_sovf["name"] != "SOVF"].copy()
+        mock_q.get_scanner_data.return_value = (0, tv_without_sovf)
+        res4 = UniverseManager.regen_csv("u_test")
+        self.assertEqual(res4["pruned_stale"], [])
+        self.assertNotIn("SOVF", stale_file.read_text())
 
 
 if __name__ == "__main__":
