@@ -1,10 +1,10 @@
-import sqlite3
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import python_ntfy
 
+from logic.lib_clients import get_schwab_token_status
 from logic.lib_files import get_config, read_status, update_status
 
 
@@ -94,32 +94,18 @@ def ping_healthcheck(url: str | None = None, base_path: str | Path | None = None
 
 
 def send_daily_notification(token_db_path: str | Path | None = None) -> None:
-    """Send a daily reminder based on the Schwab refresh-token issuance date (read-only SQLite)."""
-    if token_db_path is None:
-        token_db_path = Path(__file__).resolve().parent.parent / "secrets" / "tokens.db"
-
-    token_db_path = Path(token_db_path)
-    if not token_db_path.exists():
+    """Send a daily reminder based on the Schwab refresh-token status via shared lib_clients helper."""
+    st = get_schwab_token_status(token_db_path)
+    if not st.get("exists"):
         send_ntfy_notification("Daily Schwab Token Check", "Schwab tokens.db is missing — re-authenticate on /settings.")
         return
-
-    conn = sqlite3.connect(f"file:{token_db_path}?mode=ro", uri=True, timeout=5.0)
-    try:
-        row = conn.execute("SELECT refresh_token_issued FROM schwabdev LIMIT 1").fetchone()
-    finally:
-        conn.close()
-
-    if row is None or not row[0]:
+    if not st.get("refresh_token_issued") or "refresh_token_raw_expires_in" not in st:
         send_ntfy_notification("Daily Schwab Token Check", "No Schwab refresh token found — re-authenticate on /settings.")
         return
 
-    issue_datetime = datetime.fromisoformat(row[0])
-    if issue_datetime.tzinfo is None:
-        issue_datetime = issue_datetime.replace(tzinfo=timezone.utc)
-    now = datetime.now(timezone.utc)
-    time_left = (issue_datetime + timedelta(days=7) - now).total_seconds()
+    time_left = int(st["refresh_token_raw_expires_in"])
     if time_left <= 0:
-        message = f"Schwab refresh token EXPIRED ({abs(int(time_left // 3600))}h ago). Re-authenticate on /settings or mobile PWA."
+        message = f"Schwab refresh token EXPIRED ({abs(time_left // 3600)}h ago). Re-authenticate on /settings or mobile PWA."
     else:
-        message = f"Schwab refresh token expires in {int(time_left // 3600)} hours."
+        message = f"Schwab refresh token expires in {time_left // 3600} hours."
     send_ntfy_notification("Daily Schwab Token Check", message)

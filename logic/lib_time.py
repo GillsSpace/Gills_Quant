@@ -1,5 +1,6 @@
-from datetime import datetime, date, time, timedelta
+from datetime import date, datetime, timedelta
 from functools import lru_cache
+from typing import Sequence
 from zoneinfo import ZoneInfo
 
 ET_TZ = ZoneInfo("America/New_York")
@@ -28,14 +29,21 @@ def _coerce_date_str(day_or_dt: str | date | datetime | None = None) -> str:
     return str(day_or_dt)[:10]
 
 
-def is_nyse_trading_day(day_or_dt: str | date | datetime | None = None) -> bool:
-    """Returns True if the given date is an open NYSE session (excludes weekends & NYSE holidays)."""
-    d_str = _coerce_date_str(day_or_dt)
+@lru_cache(maxsize=8192)
+def _nyse_session_info(d_str: str) -> tuple[bool, str]:
     try:
         cal = _get_xnys_calendar()
-        return bool(cal.is_session(d_str))
+        if not cal.is_session(d_str):
+            return False, "16:00"
+        close_ts = cal.session_close(d_str).tz_convert("America/New_York")
+        return True, close_ts.strftime("%H:%M")
     except Exception:
-        return datetime.strptime(d_str, "%Y-%m-%d").weekday() < 5
+        return datetime.strptime(d_str, "%Y-%m-%d").weekday() < 5, "16:00"
+
+
+def is_nyse_trading_day(day_or_dt: str | date | datetime | None = None) -> bool:
+    """Returns True if the given date is an open NYSE session (excludes weekends & NYSE holidays)."""
+    return _nyse_session_info(_coerce_date_str(day_or_dt))[0]
 
 
 def get_nyse_close_time(day_or_dt: str | date | datetime | None = None) -> str:
@@ -43,15 +51,26 @@ def get_nyse_close_time(day_or_dt: str | date | datetime | None = None) -> str:
     Returns NYSE regular session close time in ET (`'16:00'` on normal sessions,
     `'13:00'` on early-close half-days such as Black Friday, July 3, and Dec 24).
     """
-    d_str = _coerce_date_str(day_or_dt)
+    return _nyse_session_info(_coerce_date_str(day_or_dt))[1]
+
+
+def get_nyse_trading_days(start_day: str, end_day: str) -> list[str]:
+    """Returns sorted NYSE open session date strings (`YYYY-MM-DD`) in `[start_day, end_day]`."""
+    s_str = _coerce_date_str(start_day)
+    e_str = _coerce_date_str(end_day)
+    if s_str > e_str:
+        return []
     try:
         cal = _get_xnys_calendar()
-        if not cal.is_session(d_str):
-            return "16:00"
-        close_ts = cal.session_close(d_str).tz_convert("America/New_York")
-        return close_ts.strftime("%H:%M")
+        sessions = cal.sessions_in_range(s_str, e_str)
+        return [s.strftime("%Y-%m-%d") for s in sessions]
     except Exception:
-        return "16:00"
+        return return_day_str_range(s_str, e_str, exclude_weekends=True)
+
+
+def get_nyse_close_map(days: Sequence[str]) -> dict[str, str]:
+    """Returns a `{YYYY-MM-DD: 'HH:MM'}` close-time map for the given NYSE trading days."""
+    return {str(d)[:10]: get_nyse_close_time(str(d)[:10]) for d in days}
 
 
 def is_nyse_rth(dt: datetime | None = None) -> bool:
@@ -151,9 +170,9 @@ def return_day_str_range(start: str, end: str = None, n=None, exclude_weekends: 
     return day_range
 
 
-def return_time_str_shift(time: str, mins: int = None, n: int = None) -> str:
+def return_time_str_shift(time_str: str, mins: int = None, n: int = None) -> str:
     """Return a time string shifted by a certain number of minutes or 5-minute intervals."""
-    time_dt = datetime.strptime(time, "%H:%M")
+    time_dt = datetime.strptime(time_str, "%H:%M")
     if mins is not None:
         shifted_dt = time_dt + timedelta(minutes=mins)
     elif n is not None:

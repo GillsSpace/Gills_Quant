@@ -1,25 +1,34 @@
+import fcntl
 import json
 import os
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
+from logic.lib_time import now_et
+
 DEFAULT_CRON_STATUS = {
     "daily_status_reset": "Scheduled",
-    "sec_ticker_cik_map": "Scheduled",
-    "sec_rss_filings": "Scheduled",
-    "sec_xbrl_facts": "Scheduled",
+    "sec_edgar_pipeline": "Scheduled",
     "daily_fundamentals": "Scheduled",
     "universe_regeneration": "Scheduled",
-    "staging_compaction": "Scheduled",
-    "monthly_compaction": "Scheduled",
+    "nightly_compaction": "Scheduled",
     "daily_notification": "Scheduled",
 }
 
-LEGACY_CRON_KEYS = {"fundamental_retry", "retention_trim", "monthly_cold_backup"}
+LEGACY_CRON_KEYS = {
+    "fundamental_retry",
+    "retention_trim",
+    "monthly_cold_backup",
+    "sec_ticker_cik_map",
+    "sec_rss_filings",
+    "sec_xbrl_facts",
+    "staging_compaction",
+    "monthly_compaction",
+}
 LEGACY_STATUS_KEYS = {"hot_db_symbols_count", "hot_db_disk_size_mb", "hot_db_active_days_count"}
 
 DEFAULT_CONFIG = {
@@ -40,7 +49,22 @@ _STATUS_FILE_LOCK = threading.Lock()
 _BG_LOCK = threading.Lock()
 _ACTIVE_BG_JOBS: set[str] = set()
 _PENDING_FUTURES: list[Future] = []
+_RAN_TODAY: dict[str, str] = {}
 _BG_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gills_bg")
+
+
+@contextmanager
+def _status_lock(root: Path):
+    """Thread + cross-process advisory lock around status.json mutations."""
+    lock_path = root / ".status.lock"
+    root.mkdir(parents=True, exist_ok=True)
+    with _STATUS_FILE_LOCK:
+        with open(lock_path, "a+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 def get_config(base_path: str | Path | None = None) -> dict[str, Any]:
@@ -80,14 +104,14 @@ def update_status(updates: dict, base_path: str | Path | None = None):
     """
     Atomically updates status.json with the provided dictionary of key-value pairs.
     Performs nested dictionary merging for keys like 'cron_status', 'u00_asset_breakdown',
-    and 'alert_cooldowns'. Thread-safe across main loop and background jobs.
+    and 'alert_cooldowns'. Safe across threads and processes.
     """
     if base_path is None:
         base_path = Path(__file__).resolve().parent.parent
     root = Path(base_path)
     status_file = root / "status.json"
     tmp_file = root / f"status.{os.getpid()}.{threading.get_ident()}.json.tmp"
-    with _STATUS_FILE_LOCK:
+    with _status_lock(root):
         try:
             data = read_status(root)
             for k, v in updates.items():
@@ -96,7 +120,7 @@ def update_status(updates: dict, base_path: str | Path | None = None):
                 else:
                     data[k] = v
 
-            data["last_updated_at"] = datetime.now().isoformat()
+            data["last_updated_at"] = now_et().isoformat()
             with open(tmp_file, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=4)
             tmp_file.replace(status_file)
@@ -114,23 +138,25 @@ def update_cron_status(job_key: str, status: str = "Completed", base_path: str |
     update_status({"cron_status": {job_key: status}}, base_path=base_path)
 
 
-def reset_daily_status(base_path: str | Path | None = None):
+def reset_daily_status(base_path: str | Path | None = None, status_date: str | None = None):
     """
-    Executes daily at 00:00 to reset cron pipeline operational statuses and cycle EDGAR filing counters.
-    Preserves any custom dynamic keys previously registered in `cron_status` by resetting them to 'Scheduled'.
+    Executes daily at 00:00 ET (or automatically on the first tick of a new calendar date)
+    to reset highlighted cron statuses, stamp `status_date`, and cycle EDGAR filing counters.
     """
     if base_path is None:
         base_path = Path(__file__).resolve().parent.parent
     root = Path(base_path)
     status_file = root / "status.json"
     tmp_file = root / f"status.{os.getpid()}.{threading.get_ident()}.json.tmp"
-    with _STATUS_FILE_LOCK:
+    target_date = status_date or now_et().strftime("%Y-%m-%d")
+    with _status_lock(root):
         try:
             data = read_status(root)
             current_today_filings = data.get("edgar_filings_symbols_today", 0)
             if current_today_filings == 0 and "edgar_filings_symbols_today" not in data:
                 current_today_filings = data.get("edgar_filings_symbols_yesterday", 0)
 
+            data["status_date"] = target_date
             data["edgar_filings_symbols_yesterday"] = current_today_filings
             data["edgar_filings_symbols_today"] = 0
             data["fundamental_data_pulled_today"] = False
@@ -138,23 +164,20 @@ def reset_daily_status(base_path: str | Path | None = None):
             for legacy_k in LEGACY_STATUS_KEYS:
                 data.pop(legacy_k, None)
 
-            new_cron = DEFAULT_CRON_STATUS.copy()
-            prev_cron = data.get("cron_status")
-            if isinstance(prev_cron, dict):
-                for k in prev_cron:
-                    if k not in new_cron and k not in LEGACY_CRON_KEYS:
-                        new_cron[k] = "Scheduled"
-            data["cron_status"] = new_cron
-            data["last_updated_at"] = datetime.now().isoformat()
+            data["cron_status"] = DEFAULT_CRON_STATUS.copy()
+            data["last_updated_at"] = now_et().isoformat()
 
             with open(tmp_file, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=4)
             tmp_file.replace(status_file)
 
-            todays_filings_file = root / "universes" / "todays_filing_symbols.json"
-            if todays_filings_file.exists():
-                with open(todays_filings_file, "w", encoding="utf-8") as f:
-                    json.dump([], f)
+            for todays_filings_file in (
+                root / "data" / "reference" / "todays_filing_symbols.json",
+                root / "universes" / "todays_filing_symbols.json",
+            ):
+                if todays_filings_file.exists():
+                    with open(todays_filings_file, "w", encoding="utf-8") as f:
+                        json.dump([], f)
         except Exception as e:
             print(f"Error executing reset_daily_status: {e}")
 
@@ -205,29 +228,40 @@ def run_daily(
     retry_delay_sec: float = 10.0,
     background: bool = True,
     base_path: str | Path | None = None,
+    track_status: bool = True,
 ) -> bool:
     """
-    Runs a daily job once per calendar day as soon as `now_time_str >= after` and its status in
-    `status.json['cron_status'][job_key]` is not yet `'Completed'` or `'Running'`.
-
-    Automatically catches up missed jobs after server reboots or Schwab token refreshes,
-    dynamically registers custom job keys in `status.json`, and supports automatic retries.
+    Runs a daily job once per calendar day as soon as `now_time_str >= after`.
+    When `track_status=True` (highlighted pipeline jobs), status is persisted in
+    `status.json['cron_status'][job_key]` so missed jobs catch up across restarts.
+    When `track_status=False` (custom ad-hoc tasks), runs once per day without
+    cluttering `status.json` or `/logs`.
     """
-    t_now = now_time_str or datetime.now().strftime("%H:%M")
-    st_data = read_status(base_path)
-    cron_map = st_data.get("cron_status") if isinstance(st_data.get("cron_status"), dict) else {}
+    cur_dt = now_et()
+    t_now = now_time_str or cur_dt.strftime("%H:%M")
+    today_str = cur_dt.strftime("%Y-%m-%d")
+    root = Path(base_path) if base_path is not None else Path(__file__).resolve().parent.parent
+    mem_key = f"{root.resolve()}:{job_key}"
 
-    if job_key not in cron_map:
-        update_cron_status(job_key, "Scheduled", base_path=base_path)
-        cur_state = "Scheduled"
+    if track_status:
+        st_data = read_status(base_path)
+        cron_map = st_data.get("cron_status") if isinstance(st_data.get("cron_status"), dict) else {}
+        if job_key not in cron_map:
+            update_cron_status(job_key, "Scheduled", base_path=base_path)
+            cur_state = "Scheduled"
+        else:
+            cur_state = str(cron_map.get(job_key, "Scheduled"))
+
+        if t_now < after or cur_state in ("Completed", "Running") or cur_state.startswith("Failed"):
+            return False
     else:
-        cur_state = str(cron_map.get(job_key, "Scheduled"))
-
-    if t_now < after or cur_state in ("Completed", "Running") or cur_state.startswith("Failed"):
-        return False
+        with _BG_LOCK:
+            if t_now < after or _RAN_TODAY.get(mem_key) == today_str or f"daily:{job_key}" in _ACTIVE_BG_JOBS:
+                return False
 
     def _exec():
-        update_cron_status(job_key, "Running", base_path=base_path)
+        if track_status:
+            update_cron_status(job_key, "Running", base_path=base_path)
         attempts = max(1, int(retries))
         last_err = None
         for attempt in range(1, attempts + 1):
@@ -235,7 +269,11 @@ def run_daily(
                 t0 = time.time()
                 fn()
                 dur = time.time() - t0
-                update_cron_status(job_key, "Completed", base_path=base_path)
+                if track_status:
+                    update_cron_status(job_key, "Completed", base_path=base_path)
+                else:
+                    with _BG_LOCK:
+                        _RAN_TODAY[mem_key] = today_str
                 print(f"\t[Daily Job: {job_key}] Completed in {dur:.2f}s", flush=True)
                 return
             except Exception as e:
@@ -243,7 +281,11 @@ def run_daily(
                 print(f"\t[Daily Job: {job_key}] Attempt {attempt}/{attempts} failed: {e}", flush=True)
                 if attempt < attempts and retry_delay_sec > 0:
                     time.sleep(retry_delay_sec)
-        update_cron_status(job_key, f"Failed ({type(last_err).__name__})", base_path=base_path)
+        if track_status:
+            update_cron_status(job_key, f"Failed ({type(last_err).__name__})", base_path=base_path)
+        else:
+            with _BG_LOCK:
+                _RAN_TODAY[mem_key] = today_str
 
     if background:
         return run_bg(f"daily:{job_key}", _exec)
@@ -252,9 +294,19 @@ def run_daily(
 
 
 def setup_dir_structure():
-    """Sets up the directory structure for this project not found in Github."""
+    """Sets up the directory structure for this project not found in GitHub."""
     base_path = Path(__file__).resolve().parent.parent
-    dirs = ["data", "data/paper", "logs", "secrets", "universes", "tests", "interface/cache"]
+    dirs = [
+        "data/staging",
+        "data/months",
+        "data/historic_daily",
+        "data/reference",
+        "data/paper",
+        "logs",
+        "secrets",
+        "universes",
+        "interface/cache",
+    ]
     for dir_name in dirs:
         dir_path = Path(base_path) / dir_name
         dir_path.mkdir(parents=True, exist_ok=True)

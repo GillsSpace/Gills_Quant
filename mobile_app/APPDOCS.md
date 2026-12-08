@@ -52,6 +52,6 @@ Mobile web browsers (Chrome & Safari) require **HTTPS** for PWA functionality ("
    ```
 
 2. Open your mobile web browser and navigate to:
-   - **`https://gill-01.taileb5b7d.ts.net:8001`** *(or `https://gill-01:8001`)*
+   - **`https://<your-tailscale-host>:8001`** *(configured via `tailscale_hostname` in `secrets/config.json`)*
 
 3. Tap **"Add to Home Screen"** in your phone browser menu to install the PWA.

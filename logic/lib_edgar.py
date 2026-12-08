@@ -5,25 +5,36 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import polars as pl
 
-SEC_HEADERS = {'User-Agent': 'GillsQuant research@gillsquant.com'}
+from logic.lib_files import DEFAULT_CONFIG, get_config
+from logic.lib_parquet import atomic_write_parquet
+from logic.lib_time import now_et
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = ROOT_DIR / 'universes'
-TICKER_CIK_CACHE_FILE = CACHE_DIR / 'sec_ticker_cik.json'
-TODAYS_FILING_SYMBOLS_FILE = CACHE_DIR / 'todays_filing_symbols.json'
-CURRENT_EDGAR_PARQUET_FILE = ROOT_DIR / 'data' / 'reference' / 'current_edgar_data.parquet'
-
 REFERENCE_DIR = ROOT_DIR / 'data' / 'reference'
-TICKER_CIK_PARQUET_FILE = REFERENCE_DIR / 'sec_ticker_cik.parquet'
 HISTORIC_DAILY_DIR = ROOT_DIR / 'data' / 'historic_daily'
-EDGAR_FILINGS_ALL_FILE = HISTORIC_DAILY_DIR / 'edgar_filings_all.parquet'
 MONTHS_DIR = ROOT_DIR / 'data' / 'months'
+
+TICKER_CIK_CACHE_FILE = CACHE_DIR / 'sec_ticker_cik.json'  # Legacy read-only fallback
+TICKER_CIK_PARQUET_FILE = REFERENCE_DIR / 'sec_ticker_cik.parquet'
+TODAYS_FILING_SYMBOLS_FILE = REFERENCE_DIR / 'todays_filing_symbols.json'
+CURRENT_EDGAR_PARQUET_FILE = REFERENCE_DIR / 'current_edgar_data.parquet'
+EDGAR_FILINGS_ALL_FILE = HISTORIC_DAILY_DIR / 'edgar_filings_all.parquet'
+
+
+def _get_sec_headers() -> dict[str, str]:
+    ua = get_config().get('sec_user_agent') or DEFAULT_CONFIG['sec_user_agent']
+    return {'User-Agent': str(ua)}
+
+
+SEC_HEADERS = _get_sec_headers()
 
 TAG_MAP = {
     'revenue': [
@@ -223,31 +234,27 @@ def lookup_cik(symbol: str, ticker_cik_map: dict) -> str | None:
 
 
 def _persist_ticker_cik_map(ticker_map: dict) -> None:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp_json = TICKER_CIK_CACHE_FILE.with_name(f"{TICKER_CIK_CACHE_FILE.name}.{os.getpid()}.tmp")
-    with open(tmp_json, 'w') as f:
-        json.dump(ticker_map, f)
-    os.replace(tmp_json, TICKER_CIK_CACHE_FILE)
-
-    try:
-        TICKER_CIK_PARQUET_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp_pq = TICKER_CIK_PARQUET_FILE.with_name(f"{TICKER_CIK_PARQUET_FILE.name}.{os.getpid()}.tmp")
-        df_map = pl.DataFrame({
-            'ticker': list(ticker_map.keys()),
-            'cik': list(ticker_map.values()),
-        }).sort('ticker')
-        df_map.write_parquet(tmp_pq, compression='zstd', compression_level=3)
-        os.replace(tmp_pq, TICKER_CIK_PARQUET_FILE)
-    except Exception:
-        pass
+    df_map = pl.DataFrame({
+        'ticker': list(ticker_map.keys()),
+        'cik': list(ticker_map.values()),
+    }).sort('ticker')
+    atomic_write_parquet(df_map, TICKER_CIK_PARQUET_FILE)
 
 
 def get_ticker_cik_map(force_refresh: bool = False) -> dict:
     """
-    Downloads and caches the official SEC Ticker -> CIK mapping JSON & Parquet files.
+    Downloads and caches the official SEC Ticker -> CIK mapping in `data/reference/sec_ticker_cik.parquet`.
     Auto-refreshes if the cached map is older than 7 days or trivially truncated (<100 entries).
     """
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    if not force_refresh and TICKER_CIK_PARQUET_FILE.exists():
+        file_age_days = (time.time() - TICKER_CIK_PARQUET_FILE.stat().st_mtime) / (3600 * 24)
+        if file_age_days < 7:
+            try:
+                df_cached = pl.read_parquet(TICKER_CIK_PARQUET_FILE)
+                if df_cached.height >= 100 and 'ticker' in df_cached.columns and 'cik' in df_cached.columns:
+                    return dict(zip(df_cached['ticker'].to_list(), df_cached['cik'].to_list()))
+            except Exception:
+                pass
 
     if not force_refresh and TICKER_CIK_CACHE_FILE.exists():
         file_age_days = (time.time() - TICKER_CIK_CACHE_FILE.stat().st_mtime) / (3600 * 24)
@@ -262,7 +269,7 @@ def get_ticker_cik_map(force_refresh: bool = False) -> dict:
 
     try:
         url = 'https://www.sec.gov/files/company_tickers.json'
-        req = urllib.request.Request(url, headers=SEC_HEADERS)
+        req = urllib.request.Request(url, headers=_get_sec_headers())
         with urllib.request.urlopen(req, timeout=12) as resp:
             data = json.loads(resp.read().decode('utf-8'))
 
@@ -276,6 +283,12 @@ def get_ticker_cik_map(force_refresh: bool = False) -> dict:
         return ticker_map
     except Exception as e:
         print(f"Failed to fetch SEC Ticker->CIK map: {e}")
+        if TICKER_CIK_PARQUET_FILE.exists():
+            try:
+                df_cached = pl.read_parquet(TICKER_CIK_PARQUET_FILE)
+                return dict(zip(df_cached['ticker'].to_list(), df_cached['cik'].to_list()))
+            except Exception:
+                pass
         if TICKER_CIK_CACHE_FILE.exists():
             try:
                 with open(TICKER_CIK_CACHE_FILE, 'r') as f:
@@ -293,7 +306,7 @@ def fetch_sec_company_facts(cik: str, sleep_sec: float = 0.11) -> dict:
         return {}
     cik_padded = str(cik).zfill(10)
     url = f'https://data.sec.gov/api/xbrl/companyfacts/CIK{cik_padded}.json'
-    req = urllib.request.Request(url, headers=SEC_HEADERS)
+    req = urllib.request.Request(url, headers=_get_sec_headers())
     try:
         if sleep_sec > 0:
             time.sleep(sleep_sec)
@@ -656,12 +669,8 @@ def sync_month_edgar_parquet(
     )
 
     target_root = months_dir or MONTHS_DIR
-    m_dir = target_root / f"{int(year):04d}-{int(month):02d}"
-    m_dir.mkdir(parents=True, exist_ok=True)
-    out_file = m_dir / 'edgar_filings.parquet'
-    tmp_file = m_dir / f'edgar_filings.{os.getpid()}.tmp.parquet'
-    slice_df.write_parquet(tmp_file, compression='zstd', compression_level=3)
-    os.replace(tmp_file, out_file)
+    out_file = target_root / f"{int(year):04d}-{int(month):02d}" / 'edgar_filings.parquet'
+    atomic_write_parquet(slice_df, out_file)
     return out_file
 
 
@@ -673,7 +682,7 @@ def update_ticker_cik_map(max_retries: int = 5) -> dict:
     for attempt in range(1, max_retries + 1):
         try:
             url = 'https://www.sec.gov/files/company_tickers.json'
-            req = urllib.request.Request(url, headers=SEC_HEADERS)
+            req = urllib.request.Request(url, headers=_get_sec_headers())
             with urllib.request.urlopen(req, timeout=12) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
             ticker_map = {
@@ -709,7 +718,7 @@ def _poll_efts_ciks(start_date: str, end_date: str) -> set[str] | None:
             'size': str(page_size),
         })
         url = f"https://efts.sec.gov/LATEST/search-index?{params}"
-        req = urllib.request.Request(url, headers=SEC_HEADERS)
+        req = urllib.request.Request(url, headers=_get_sec_headers())
         with urllib.request.urlopen(req, timeout=10) as resp:
             raw = resp.read()
         stripped = raw.lstrip()
@@ -733,9 +742,10 @@ def _poll_efts_ciks(start_date: str, end_date: str) -> set[str] | None:
 
 def _poll_atom_rss_ciks() -> set[str]:
     ciks: set[str] = set()
+    headers = _get_sec_headers()
     for form_type in ('10-Q', '10-K'):
         url = f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type={form_type}&count=100&output=atom"
-        req = urllib.request.Request(url, headers=SEC_HEADERS)
+        req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=10) as resp:
             xml_data = resp.read()
         root = ET.fromstring(xml_data)
@@ -766,7 +776,7 @@ def detect_todays_filing_symbols(
             universe_symbols = []
 
     ticker_cik_map = get_ticker_cik_map()
-    today_str = datetime.now().strftime('%Y-%m-%d')
+    today_str = now_et().strftime('%Y-%m-%d')
     s_dt = start_date or today_str
     e_dt = end_date or today_str
     ciks_found: set[str] = set()
@@ -808,9 +818,13 @@ def detect_todays_filing_symbols(
     return symbols_to_update
 
 
-def rebuild_current_edgar_data_file(universe_symbols: list | None = None, max_retries: int = 5) -> Any:
+def rebuild_current_edgar_data_file(
+    universe_symbols: list | None = None,
+    max_retries: int = 5,
+    sync_history: bool | None = None,
+) -> Any:
     """
-    Rebuilds data/current/current_edgar_data.parquet (and updates edgar_filings_all.parquet)
+    Rebuilds data/reference/current_edgar_data.parquet (and updates edgar_filings_all.parquet)
     by streaming SEC XBRL company facts in-memory.
     """
     if universe_symbols is None:
@@ -822,7 +836,8 @@ def rebuild_current_edgar_data_file(universe_symbols: list | None = None, max_re
 
     print(f"[EDGAR Recovery] Attempting to rebuild missing {CURRENT_EDGAR_PARQUET_FILE}...", flush=True)
     ticker_cik_map = get_ticker_cik_map()
-    target_day = time.strftime("%Y-%m-%d")
+    now_dt = now_et()
+    target_day = now_dt.strftime("%Y-%m-%d")
 
     snap_rows = []
     hist_rows = []
@@ -848,18 +863,16 @@ def rebuild_current_edgar_data_file(universe_symbols: list | None = None, max_re
 
     df = pl.DataFrame(snap_rows, infer_schema_length=None, strict=False) if snap_rows else pl.DataFrame()
     if not df.is_empty():
-        CURRENT_EDGAR_PARQUET_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp_cur = CURRENT_EDGAR_PARQUET_FILE.with_name(f"{CURRENT_EDGAR_PARQUET_FILE.name}.{os.getpid()}.tmp")
-        df.write_parquet(tmp_cur, compression='zstd', compression_level=3)
-        os.replace(tmp_cur, CURRENT_EDGAR_PARQUET_FILE)
+        atomic_write_parquet(df, CURRENT_EDGAR_PARQUET_FILE)
 
-    if hist_rows and CURRENT_EDGAR_PARQUET_FILE.resolve() == (ROOT_DIR / 'data' / 'reference' / 'current_edgar_data.parquet').resolve():
+    should_sync_hist = (
+        CURRENT_EDGAR_PARQUET_FILE.resolve() == (REFERENCE_DIR / 'current_edgar_data.parquet').resolve()
+        if sync_history is None
+        else sync_history
+    )
+    if hist_rows and should_sync_hist:
         hist_df = rows_to_edgar_df(hist_rows)
-        EDGAR_FILINGS_ALL_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp_all = EDGAR_FILINGS_ALL_FILE.with_name(f"{EDGAR_FILINGS_ALL_FILE.name}.{os.getpid()}.tmp")
-        hist_df.write_parquet(tmp_all, compression='zstd', compression_level=3)
-        os.replace(tmp_all, EDGAR_FILINGS_ALL_FILE)
-        now_dt = datetime.now()
+        atomic_write_parquet(hist_df, EDGAR_FILINGS_ALL_FILE)
         sync_month_edgar_parquet(now_dt.year, now_dt.month, hist_df)
 
     return df
@@ -869,10 +882,11 @@ def update_current_edgar_data_file(
     symbols_to_update: list | None = None,
     universe_symbols: list | None = None,
     max_retries: int = 5,
+    sync_history: bool | None = None,
 ) -> Any:
     """
-    Incrementally updates both data/current/current_edgar_data.parquet and
-    historic_daily/edgar_filings_all.parquet + current month's edgar_filings.parquet.
+    Incrementally updates data/reference/current_edgar_data.parquet,
+    data/historic_daily/edgar_filings_all.parquet, and current month's edgar_filings.parquet.
     """
     if universe_symbols is None:
         try:
@@ -889,11 +903,12 @@ def update_current_edgar_data_file(
             symbols_to_update = []
 
     if not CURRENT_EDGAR_PARQUET_FILE.exists():
-        return rebuild_current_edgar_data_file(universe_symbols, max_retries=max_retries)
+        return rebuild_current_edgar_data_file(universe_symbols, max_retries=max_retries, sync_history=sync_history)
 
     current_df = pl.read_parquet(CURRENT_EDGAR_PARQUET_FILE)
     ticker_cik_map = get_ticker_cik_map()
-    target_day = time.strftime("%Y-%m-%d")
+    now_dt = now_et()
+    target_day = now_dt.strftime("%Y-%m-%d")
 
     updates_dict = {}
     new_hist_rows: list[dict] = []
@@ -932,37 +947,23 @@ def update_current_edgar_data_file(
         new_df = pl.DataFrame(new_rows, infer_schema_length=None, strict=False)
         current_df = pl.concat([current_df, new_df], how='diagonal_relaxed')
 
-    CURRENT_EDGAR_PARQUET_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp_cur = CURRENT_EDGAR_PARQUET_FILE.with_name(f"{CURRENT_EDGAR_PARQUET_FILE.name}.{os.getpid()}.tmp")
-    current_df.write_parquet(tmp_cur, compression='zstd', compression_level=3)
-    os.replace(tmp_cur, CURRENT_EDGAR_PARQUET_FILE)
+    atomic_write_parquet(current_df, CURRENT_EDGAR_PARQUET_FILE)
 
-    # Also upsert multi-year history & current month's self-contained edgar_filings.parquet when running on live path
-    if new_hist_rows and CURRENT_EDGAR_PARQUET_FILE.resolve() == (ROOT_DIR / 'data' / 'reference' / 'current_edgar_data.parquet').resolve():
+    should_sync_hist = (
+        CURRENT_EDGAR_PARQUET_FILE.resolve() == (REFERENCE_DIR / 'current_edgar_data.parquet').resolve()
+        if sync_history is None
+        else sync_history
+    )
+    if new_hist_rows and should_sync_hist:
         delta_hist = rows_to_edgar_df(new_hist_rows)
         if EDGAR_FILINGS_ALL_FILE.exists():
-            updated_syms = list(updates_dict.keys())
+            updated_syms = sorted({r['ident'] for r in new_hist_rows})
             base_hist = pl.read_parquet(EDGAR_FILINGS_ALL_FILE).filter(~pl.col('ident').is_in(updated_syms))
             combined_hist = pl.concat([base_hist, delta_hist], how='diagonal_relaxed').sort(['ident', 'filed_date', 'period_end'])
         else:
             combined_hist = delta_hist
-        EDGAR_FILINGS_ALL_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp_all = EDGAR_FILINGS_ALL_FILE.with_name(f"{EDGAR_FILINGS_ALL_FILE.name}.{os.getpid()}.tmp")
-        combined_hist.write_parquet(tmp_all, compression='zstd', compression_level=3)
-        os.replace(tmp_all, EDGAR_FILINGS_ALL_FILE)
-        now_dt = datetime.now()
+        atomic_write_parquet(combined_hist, EDGAR_FILINGS_ALL_FILE)
         sync_month_edgar_parquet(now_dt.year, now_dt.month, combined_hist)
 
     print(f"\tUpdated {CURRENT_EDGAR_PARQUET_FILE.name} (Total Symbols: {len(current_df)})", flush=True)
     return current_df
-
-
-def read_current_edgar_data() -> Any:
-    """Reads data/current/current_edgar_data.parquet locally in <5 milliseconds."""
-    if not CURRENT_EDGAR_PARQUET_FILE.exists():
-        return rebuild_current_edgar_data_file()
-    try:
-        return pl.read_parquet(CURRENT_EDGAR_PARQUET_FILE)
-    except Exception as e:
-        print(f"Warning: Failed reading {CURRENT_EDGAR_PARQUET_FILE.name}: {e}")
-        return rebuild_current_edgar_data_file()

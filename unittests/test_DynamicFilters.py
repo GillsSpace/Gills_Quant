@@ -54,6 +54,31 @@ class TestDynamicFilters(unittest.TestCase):
         self.assertEqual(mask.get_active_symbols("2026-08-14", "09:35"), ["AAPL"])
         self.assertEqual(mask.get_active_symbols(2), ["AAPL", "WIDE"])
 
+        # Multi-bar intraday lag (10m -> 2 bars)
+        filt_10m = DF.daily().intraday(lag="10m").where((F("quote.askPrice") - F("quote.bidPrice")) <= 0.08)
+        mask_10m = filt_10m.compile(panel)
+        self.assertEqual(mask_10m.get_active_symbols(0), [])
+        self.assertEqual(mask_10m.get_active_symbols(1), [])
+        self.assertEqual(mask_10m.get_active_symbols(2), ["AAPL"])
+
+    def test_fieldexpr_vs_fieldexpr_division_and_custom_callable(self):
+        days = np.array(["2026-08-10", "2026-08-11", "2026-08-12"])
+        idents = ["AAPL", "MSFT"]
+        close = np.array([[100.0, 200.0], [110.0, 190.0], [120.0, 180.0]])
+        vol = np.array([[10.0, 10.0], [10.0, 10.0], [10.0, 10.0]])
+        panel = Panel({"close": close, "volume": vol}, ts=days, idents=idents, days=days)
+
+        filt = (
+            DF.daily()
+            .where(F("close") >= F("close").rolling_mean(window=2))
+            .where((F("close") / F("volume")) >= 10.5)
+            .custom(lambda p, m: np.array([[True, True], [True, True], [True, False]]))
+        )
+        mask = filt.compile(panel)
+        self.assertEqual(mask.get_active_symbols(0), [])
+        self.assertEqual(mask.get_active_symbols(1), ["AAPL"])
+        self.assertEqual(mask.get_active_symbols(2), ["AAPL"])
+
 
 if __name__ == "__main__":
     unittest.main()

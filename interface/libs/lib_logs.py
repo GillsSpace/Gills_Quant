@@ -1,13 +1,16 @@
+import glob
 import os
 import re
-import glob
-from datetime import datetime
+
+from logic.lib_files import read_status
+from logic.lib_time import is_nyse_rth, now_et
 
 LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'logs')
 
+
 def get_cron_pipeline_matrix():
     """
-    Returns the schedule matrix of background cron jobs and raw execution log content.
+    Returns the schedule matrix of highlighted background jobs and raw execution log content.
     """
     temp_cron_file = os.path.join(LOGS_DIR, 'temp_cron_log.log')
     cron_log_content = ""
@@ -23,36 +26,23 @@ def get_cron_pipeline_matrix():
             lines = text.splitlines(keepends=True)
             if file_size > read_bytes and len(lines) > 1:
                 lines = lines[1:]  # Drop potentially partial leading line after seek
-            # Display up to last 40 lines to keep console view compact and readable
             cron_log_content = "".join(lines[-40:])
         except Exception as e:
             cron_log_content = f"Error reading log: {e}"
 
-    now = datetime.now()
-    cur_m = now.hour * 60 + now.minute
+    now_dt = now_et()
+    cur_m = now_dt.hour * 60 + now_dt.minute
+    s_data = read_status()
+    cron_status = s_data.get('cron_status', {}) if isinstance(s_data.get('cron_status'), dict) else {}
 
-    # Read cron_status from status.json
-    status_file = os.path.join(os.path.dirname(LOGS_DIR), 'status.json')
-    cron_status = {}
-    if os.path.exists(status_file):
-        try:
-            import json
-            with open(status_file, 'r') as f:
-                s_data = json.load(f)
-                cron_status = s_data.get('cron_status', {})
-        except Exception:
-            cron_status = {}
-
-    def get_job_status(event_key, job_time_str, fallback_time_key=None):
+    def get_job_status(event_key, job_time_str):
         if job_time_str == '5-Min Cadence':
             return 'Active'
         if '16:00' in job_time_str:
-            return 'Active' if (9*60+30 <= cur_m <= 16*60) and now.weekday() < 5 else 'Standby'
-        
+            return 'Active' if is_nyse_rth(now_dt) else 'Standby'
+
         if event_key and event_key in cron_status:
             return cron_status[event_key]
-        if fallback_time_key and fallback_time_key in cron_status:
-            return cron_status[fallback_time_key]
 
         try:
             parts = job_time_str.split(' ')[0].split(':')
@@ -64,6 +54,7 @@ def get_cron_pipeline_matrix():
         except Exception:
             return 'Scheduled'
 
+    edgar_today = s_data.get('edgar_filings_symbols_today', 0)
     pipeline_jobs = [
         {
             'time': '00:00 AM',
@@ -71,44 +62,26 @@ def get_cron_pipeline_matrix():
             'name': 'Daily System & Status Reset',
             'script': 'lib_files.reset_daily_status()',
             'description': 'Resets daily cron pipeline matrix to Scheduled, cycles EDGAR filing counters, and resets daily status flags.',
-            'frequency': 'Daily at 00:00 AM',
-            'status': get_job_status('daily_status_reset', '00:00 AM', '00:00')
+            'frequency': 'Daily at 00:00 AM ET',
+            'status': get_job_status('daily_status_reset', '00:00 AM')
         },
         {
             'time': '03:15 AM',
-            'event': 'sec_ticker_cik_map',
-            'name': 'SEC Ticker → CIK Mapping Refresh',
-            'script': 'lib_edgar.update_ticker_cik_map()',
-            'description': 'Updates official SEC EDGAR Ticker-to-CIK JSON mapping file.',
-            'frequency': 'Daily at 03:15 AM',
-            'status': get_job_status('sec_ticker_cik_map', '03:15 AM', '03:15')
-        },
-        {
-            'time': '03:20 AM',
-            'event': 'sec_rss_filings',
-            'name': 'SEC Daily RSS Filing Detection',
-            'script': 'lib_edgar.detect_todays_filing_symbols()',
-            'description': 'Scans SEC RSS submissions feed for 10-K, 10-Q, and 8-K filings from yesterday.',
-            'frequency': 'Daily at 03:20 AM',
-            'status': get_job_status('sec_rss_filings', '03:20 AM', '03:20')
-        },
-        {
-            'time': '03:25 AM',
-            'event': 'sec_xbrl_facts',
-            'name': 'SEC XBRL Company Facts Download',
-            'script': 'lib_edgar.update_current_edgar_data_file()',
-            'description': 'Downloads raw XBRL company facts and builds local Parquet fundamental cache.',
-            'frequency': 'Daily at 03:25 AM',
-            'status': get_job_status('sec_xbrl_facts', '03:25 AM', '03:25')
+            'event': 'sec_edgar_pipeline',
+            'name': 'SEC EDGAR Pipeline (CIK · RSS/EFTS · XBRL)',
+            'script': 'step_sec_edgar_pipeline()',
+            'description': f'Refreshes Ticker→CIK map, scans 10-K/10-Q filings ({edgar_today} matched today), and updates XBRL Parquet store.',
+            'frequency': 'Daily at 03:15 AM ET',
+            'status': get_job_status('sec_edgar_pipeline', '03:15 AM')
         },
         {
             'time': '04:00 AM',
             'event': 'daily_fundamentals',
             'name': 'Daily Fundamental & Corporate Actions Ingestion',
-            'script': 'dm.save_fVar_data() & save_corporate_actions_for_day()',
+            'script': 'DM.save_fVar_data() & save_corporate_actions_for_day()',
             'description': 'Writes daily Schwab fundamental variables & corporate splits/dividends into Parquet Lakehouse (with inline retries).',
-            'frequency': 'Daily at 04:00 AM',
-            'status': get_job_status('daily_fundamentals', '04:00 AM', '04:00')
+            'frequency': 'Daily at 04:00 AM ET',
+            'status': get_job_status('daily_fundamentals', '04:00 AM')
         },
         {
             'time': '09:30 – 16:00',
@@ -116,14 +89,14 @@ def get_cron_pipeline_matrix():
             'name': 'NYSE RTH Paper Trading Runner',
             'script': 'run_paper_tick(date, time)',
             'description': 'Runs active paper strategies on each 5m boundary during NYSE regular trading hours (holiday/early-close aware).',
-            'frequency': 'Mon-Fri 09:30 - 16:00 ET',
-            'status': get_job_status('paper_tick', '09:30 – 16:00', '09:30')
+            'frequency': 'NYSE Open Days 09:30 – Close ET',
+            'status': get_job_status('paper_tick', '09:30 – 16:00')
         },
         {
             'time': '5-Min Cadence',
             'event': 'quote_ingestion',
             'name': 'High-Frequency Quote Ingestion',
-            'script': 'dm.save_qVar_data(date, time)',
+            'script': 'DM.save_qVar_data(date, time)',
             'description': 'Pulls live level-1 Schwab quote snapshots across u00 universe and writes atomic 5m ticks to data/staging/ (+ EOD 1d bar snapshot).',
             'frequency': 'Every 5 Mins (288 Daily Bars)',
             'status': 'Active'
@@ -133,27 +106,18 @@ def get_cron_pipeline_matrix():
             'event': 'universe_regeneration',
             'name': 'Universe Regeneration & Maintenance',
             'script': 'UM.regen_csv("u00") & backfill',
-            'description': 'Re-scans universe criteria, records point-in-time universe_1d snapshot, and backfills missing days/new symbols.',
-            'frequency': 'Daily at 23:30 PM',
-            'status': get_job_status('universe_regeneration', '23:30 PM', '23:30')
+            'description': 'Re-scans universe criteria, records point-in-time universe_1d snapshot, and backfills missing trading days/new symbols.',
+            'frequency': 'Daily at 23:30 PM ET',
+            'status': get_job_status('universe_regeneration', '23:30 PM')
         },
         {
             'time': '23:40 PM',
-            'event': 'staging_compaction',
-            'name': 'Daily Staging Compaction',
-            'script': 'dm.compact_staging_days()',
-            'description': 'Compacts completed 5m staging tick folders into daily Zstd Parquet files.',
-            'frequency': 'Daily at 23:40 PM',
-            'status': get_job_status('staging_compaction', '23:40 PM', '23:40')
-        },
-        {
-            'time': '23:45 PM',
-            'event': 'monthly_compaction',
-            'name': 'Monthly Parquet Archive Compaction',
-            'script': 'dm.compact_month()',
-            'description': 'Compacts active and previous month slices into sorted Zstd Parquet archives + SHA256SUMS.',
-            'frequency': 'Daily at 23:45 PM',
-            'status': get_job_status('monthly_compaction', '23:45 PM', '23:45')
+            'event': 'nightly_compaction',
+            'name': 'Nightly Staging & Monthly Compaction',
+            'script': 'DM.compact_staging_days() & DM.compact_month()',
+            'description': 'Compacts staging tick folders into daily files, consolidates monthly Zstd Parquet archives + SHA256SUMS, and refreshes UI cache.',
+            'frequency': 'Daily at 23:40 PM ET',
+            'status': get_job_status('nightly_compaction', '23:40 PM')
         },
         {
             'time': '23:55 PM',
@@ -161,24 +125,10 @@ def get_cron_pipeline_matrix():
             'name': 'Daily System Status Notification',
             'script': 'send_daily_notification()',
             'description': 'Dispatches daily Schwab refresh token countdown and status summary via Ntfy.',
-            'frequency': 'Daily at 23:55 PM',
-            'status': get_job_status('daily_notification', '23:55 PM', '23:55')
+            'frequency': 'Daily at 23:55 PM ET',
+            'status': get_job_status('daily_notification', '23:55 PM')
         }
     ]
-
-    # Automatically include any custom dynamic tasks registered via run_daily() in gill_01_master.py
-    known_events = {j['event'] for j in pipeline_jobs}
-    for custom_key, custom_state in cron_status.items():
-        if custom_key not in known_events:
-            pipeline_jobs.append({
-                'time': 'Dynamic',
-                'event': custom_key,
-                'name': custom_key.replace('_', ' ').title(),
-                'script': 'scripts/gill_01_master.py',
-                'description': 'Custom task registered dynamically in gill_01_master.py.',
-                'frequency': 'Custom Schedule',
-                'status': str(custom_state),
-            })
 
     return {
         'jobs': pipeline_jobs,

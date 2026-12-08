@@ -1,0 +1,91 @@
+/* Settings & Theme Selector Styles */
+.theme-select-card {
+    background-color: rgba(0, 0, 0, 0.12);
+    border: 2px solid var(--card-divider);
+    border-radius: 0;
+    padding: 0.85rem;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+
+.theme-select-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent-blue);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.2);
+}
+
+.theme-select-card.active-theme {
+    border-color: var(--accent-blue) !important;
+    background-color: rgba(47, 95, 166, 0.08);
+    box-shadow: 0 0 0 1px var(--accent-blue);
+}
+
+.theme-preview-box {
+    height: 70px;
+    padding: 0.5rem;
+    border-radius: 0;
+    margin-bottom: 0.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.theme-mini-card {
+    width: 100%;
+    height: 100%;
+    padding: 0.5rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+}
+
+.theme-card-name {
+    font-family: var(--font-disp);
+    font-weight: 700;
+    font-size: 0.9rem;
+    color: var(--card-title-color);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.35rem;
+}
+
+.theme-badge-tag {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 600;
+    color: var(--sub-color);
+    background-color: rgba(255, 255, 255, 0.06);
+    padding: 0.1rem 0.4rem;
+    border: 1px solid var(--card-divider);
+}
+
+.theme-card-desc {
+    font-family: var(--font-body);
+    font-style: italic;
+    font-size: 0.8rem;
+    color: var(--card-sub-color);
+    line-height: 1.35;
+}
+
+.active-indicator {
+    display: none;
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: #ffffff;
+    background-color: var(--accent-blue);
+    padding: 0.15rem 0.5rem;
+    border-radius: 0;
+}
+
+.theme-select-card.active-theme .active-indicator {
+    display: block;
+}

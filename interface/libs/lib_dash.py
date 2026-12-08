@@ -1,10 +1,11 @@
-import json
 from datetime import datetime
-from pathlib import Path
 import polars as pl
 
 from logic.DataManager import DataManager
 from logic.DataReader import DataReader
+from logic.lib_clients import _load_keys
+from logic.lib_files import read_status
+from logic.lib_time import now_et
 
 
 def get_dashboard_stats() -> dict | None:
@@ -73,32 +74,23 @@ def get_dashboard_stats() -> dict | None:
     })
 
     if latest_day != 'N/A':
-        diff = datetime.now() - datetime.strptime(latest_day[:10], '%Y-%m-%d')
+        diff = now_et().date() - datetime.strptime(latest_day[:10], '%Y-%m-%d').date()
         stats['db_health'] = 'Healthy' if diff.days <= 1 else 'Out of Date'
         stats['db_health_color'] = '#10b981' if diff.days <= 1 else '#f59e0b'
     else:
         stats['db_health'] = 'Empty Database'
         stats['db_health_color'] = '#ef4444'
 
-    root_dir = Path(__file__).resolve().parent.parent.parent
-    status_file = root_dir / 'status.json'
-    status_data = {}
-    if status_file.exists() and status_file.stat().st_size > 0:
-        try:
-            status_data = json.loads(status_file.read_text())
-        except Exception:
-            status_data = {}
+    status_data = read_status()
     stats['status_json'] = status_data
 
     alpaca_status = 'Disconnected'
-    keys_file = root_dir / 'secrets' / 'keys.json'
-    if keys_file.exists():
-        try:
-            keys = json.loads(keys_file.read_text())
-            if 'alpaca' in keys and keys['alpaca'].get('key'):
-                alpaca_status = 'Active (Paper)'
-        except Exception:
-            pass
+    try:
+        keys = _load_keys()
+        if 'alpaca' in keys and keys['alpaca'].get('key'):
+            alpaca_status = 'Active (Paper)'
+    except Exception:
+        pass
     edgar_filings = status_data.get('edgar_filings_symbols_today', status_data.get('edgar_filings_symbols_yesterday', 0))
     stats['api_alpaca_status'] = alpaca_status
     stats['api_edgar_status'] = f"Active ({edgar_filings} Filings)"

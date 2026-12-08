@@ -1,11 +1,14 @@
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 import polars as pl
 
 from logic.DataManager import DataManager
 from logic.DataReader import DataReader
+from logic.lib_files import read_status
+from logic.lib_parquet import QUOTES_5M_SCHEMA, atomic_write_parquet
+from logic.lib_time import now_et
 
 DAILY_METRICS_CACHE_FILE = Path(__file__).resolve().parent.parent / 'cache' / 'daily_metrics.parquet'
 DISPLAY_WINDOW_DAYS = 180  # Telemetry chart display window (all months are retained permanently)
@@ -21,7 +24,7 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
     if not all_days:
         return {}
 
-    cutoff = (datetime.now().date() - timedelta(days=DISPLAY_WINDOW_DAYS)).strftime('%Y-%m-%d')
+    cutoff = (now_et().date() - timedelta(days=DISPLAY_WINDOW_DAYS)).strftime('%Y-%m-%d')
     chronological_days = [d for d in all_days if d >= cutoff] or all_days[-60:]
     today_str = chronological_days[-1]
     yesterday_str = chronological_days[-2] if len(chronological_days) > 1 else today_str
@@ -86,7 +89,13 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
             q_nan_pct = round(max(0.0, (1.0 - q_non_null / denom) * 100.0), 3)
             ext_nan_pct = round(max(0.0, (1.0 - ext_non_null / denom) * 100.0), 3)
             htb_nan_pct = round(max(0.0, (1.0 - htb_non_null / denom) * 100.0), 3)
-            overall_nan_pct = round((q_nan_pct * 24 + ext_nan_pct * 10 + htb_nan_pct * 2) / 36.0, 3)
+            q_w = sum(1 for c in QUOTES_5M_SCHEMA if c.startswith('quote.'))
+            ext_w = sum(1 for c in QUOTES_5M_SCHEMA if c.startswith('extended.'))
+            htb_w = sum(1 for c in QUOTES_5M_SCHEMA if c.startswith('reference.'))
+            overall_nan_pct = round(
+                (q_nan_pct * q_w + ext_nan_pct * ext_w + htb_nan_pct * htb_w) / max(q_w + ext_w + htb_w, 1),
+                3,
+            )
 
             cache[d] = {
                 'close_prices': close_by_day.get(d, 0),
@@ -101,9 +110,7 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
         try:
             rows = [{'day': k, **v} for k, v in sorted(cache.items())]
             out_df = pl.DataFrame(rows)
-            tmp_p = DAILY_METRICS_CACHE_FILE.with_name(f".daily_metrics.{os.getpid()}.tmp.parquet")
-            out_df.write_parquet(tmp_p, compression='zstd')
-            os.replace(tmp_p, DAILY_METRICS_CACHE_FILE)
+            atomic_write_parquet(out_df, DAILY_METRICS_CACHE_FILE, compression_level=None)
         except Exception:
             pass
 
@@ -120,7 +127,7 @@ def get_parquet_database_info() -> dict | None:
     if not all_days:
         return None
 
-    cutoff = (datetime.now().date() - timedelta(days=DISPLAY_WINDOW_DAYS)).strftime('%Y-%m-%d')
+    cutoff = (now_et().date() - timedelta(days=DISPLAY_WINDOW_DAYS)).strftime('%Y-%m-%d')
     chronological_days = [d for d in all_days if d >= cutoff] or all_days[-60:]
     today_str = chronological_days[-1]
     yesterday_str = chronological_days[-2] if len(chronological_days) > 1 else today_str
@@ -156,7 +163,7 @@ def get_parquet_database_info() -> dict | None:
         htb_nans.append(day_stats[d]['htb_nan_percent'])
 
     def _build_day_card(d_str: str) -> dict:
-        now = datetime.now()
+        now = now_et()
         is_td = (d_str == today_str) or (d_str == now.strftime('%Y-%m-%d'))
         exp_t = min(288, ((now.hour * 60 + now.minute) // 5) + 1) if is_td else 288
         st = cache.get(d_str, {})
@@ -166,15 +173,8 @@ def get_parquet_database_info() -> dict | None:
         div_ev = int(ca_df.filter(pl.col('corporate.divAmount').is_not_null() & (pl.col('corporate.divAmount') > 0)).height) if not ca_df.is_empty() else 0
         spl_ev = int(ca_df.filter(pl.col('corporate.splitRatio').is_not_null() & (pl.col('corporate.splitRatio') != 1.0)).height) if not ca_df.is_empty() else 0
 
-        root_dir = Path(__file__).resolve().parent.parent.parent
-        status_file = root_dir / 'status.json'
-        edgar_cnt = 0
-        if status_file.exists():
-            try:
-                s = json.loads(status_file.read_text())
-                edgar_cnt = s.get('edgar_filings_symbols_today' if is_td else 'edgar_filings_symbols_yesterday', 0)
-            except Exception:
-                pass
+        s = read_status()
+        edgar_cnt = s.get('edgar_filings_symbols_today' if is_td else 'edgar_filings_symbols_yesterday', 0)
         f_fill = round((cp / total_tickers) * 100.0, 2) if cp > 0 else 0.0
         return {
             'day': d_str,
@@ -258,7 +258,7 @@ def get_parquet_database_info() -> dict | None:
             newest_u_file = candidate
             break
     if newest_u_file is None:
-        u_latest = cat.paths()['universe_latest']
+        u_latest = p['reference'] / 'universe_latest.parquet'
         if u_latest.exists():
             newest_u_file = u_latest
 

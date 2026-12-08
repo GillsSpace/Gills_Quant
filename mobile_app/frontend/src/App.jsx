@@ -8,8 +8,7 @@ import {
   CheckCircle2, 
   Server,
   Copy,
-  Check,
-  Wifi
+  Check
 } from 'lucide-react';
 
 export default function App() {
@@ -21,7 +20,7 @@ export default function App() {
   const [logs, setLogs] = useState([]);
   const [copied, setCopied] = useState(false);
 
-  const SERVER_ENDPOINT = "https://gill-01.taileb5b7d.ts.net/update-token";
+  const SERVER_ENDPOINT = `${window.location.origin}/update-token`;
 
   const addLog = (text, type = 'info') => {
     const time = new Date().toLocaleTimeString();

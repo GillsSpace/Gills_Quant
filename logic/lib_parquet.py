@@ -18,13 +18,14 @@ import shutil
 from bisect import bisect_left
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
 from logic.UniverseManager import UniverseManager as UM
+from logic.lib_time import now_et
 
 DEFAULT_DATA_PATH = Path(__file__).resolve().parent.parent / 'data'
 
@@ -155,6 +156,40 @@ BARS_1D_SCHEMA: dict[str, pl.DataType] = {
     'volume': pl.Int64,
     'source': pl.Utf8,
 }
+
+QuoteVar = Literal[
+    'reference.isHardToBorrow', 'reference.isShortable',
+    'reference.htbRate', 'reference.htbQuantity',
+    'extended.askPrice', 'extended.bidPrice', 'extended.lastPrice', 'extended.mark',
+    'extended.askSize', 'extended.bidSize', 'extended.lastSize',
+    'extended.tradeTime', 'extended.totalVolume', 'extended.quoteTime',
+    'quote.askPrice', 'quote.bidPrice', 'quote.lastPrice', 'quote.mark',
+    'quote.askSize', 'quote.askTime', 'quote.askMICId',
+    'quote.bidSize', 'quote.bidTime', 'quote.bidMICId',
+    'quote.lastSize', 'quote.tradeTime', 'quote.lastMICId',
+    'quote.totalVolume', 'quote.quoteTime',
+    'quote.52WeekHigh', 'quote.52WeekLow', 'quote.highPrice', 'quote.lowPrice',
+    'quote.markChange', 'quote.markPercentChange', 'quote.openPrice',
+    'quote.netChange', 'quote.netPercentChange', 'quote.securityStatus',
+    'quote.postMarketChange', 'quote.postMarketPercentChange',
+    'regular.regularMarketLastPrice', 'regular.regularMarketLastSize', 'regular.regularMarketTradeTime',
+    'bar_volume_5m', 'is_backfilled',
+]
+
+FundamentalVar = Literal[
+    'assetSubType', 'ssid',
+    'reference.exchange', 'reference.cusip', 'reference.description', 'reference.fsiCode',
+    'reference.optionable', 'reference.ethOptionEligible',
+    'fundamental.avg10DaysVolume', 'fundamental.avg1YearVolume',
+    'fundamental.declarationDate', 'fundamental.divAmount', 'fundamental.divYield',
+    'fundamental.divExDate', 'fundamental.divFreq', 'fundamental.divPayDate', 'fundamental.divPayAmount',
+    'fundamental.eps', 'fundamental.lastEarningsDate', 'fundamental.nextDivExDate', 'fundamental.nextDivPayDate',
+    'fundamental.peRatio', 'fundamental.fundLeverageFactor', 'fundamental.sharesOutstanding',
+    'quote.closePrice', 'regular.regularMarketLastPrice',
+]
+
+CorporateVar = Literal['corporate.splitRatio', 'corporate.divAmount']
+Bar1dVar = Literal['open', 'high', 'low', 'close', 'volume', 'source']
 
 
 def get_paths(data_path: Path | None = None) -> dict[str, Path]:
@@ -562,7 +597,7 @@ def compact_day(
             atomic_write_parquet(combined, daily_out, row_group_size=100_000)
 
     if prune_old_staging and paths['staging'].exists():
-        cutoff = datetime.now().date().strftime('%Y-%m-%d')
+        cutoff = now_et().date().strftime('%Y-%m-%d')
         for child in paths['staging'].iterdir():
             if child.is_dir() and len(child.name) == 10 and child.name < cutoff:
                 compacted_check = paths['months'] / child.name[:7] / 'daily' / f"{child.name}.parquet"
@@ -594,7 +629,7 @@ def compact_month(
         return out_quotes
 
     # First compact any staging folders belonging to this month (except today if still live)
-    today_str = datetime.now().strftime('%Y-%m-%d')
+    today_str = now_et().strftime('%Y-%m-%d')
     if paths['staging'].exists():
         for s_dir in sorted(paths['staging'].iterdir()):
             if s_dir.is_dir() and s_dir.name.startswith(ym) and s_dir.name != today_str:
@@ -621,7 +656,7 @@ def compact_month(
     if temp_today_pq is not None:
         source_files.append(temp_today_pq)
 
-    now_dt = datetime.now()
+    now_dt = now_et()
     is_closed_month = (int(year), int(month)) < (now_dt.year, now_dt.month)
 
     try:

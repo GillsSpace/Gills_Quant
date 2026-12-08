@@ -1,17 +1,15 @@
 import os
 import re
-import json
 import time as tm
+from datetime import datetime
+from pathlib import Path
+
 import pandas as pd
 import polars as pl
-import schwabdev as sd
-
-from pathlib import Path
-from datetime import datetime
 from tradingview_screener import Column, Query
 
-from logic.lib_time import *
-from logic.lib_clients import *
+from logic.lib_clients import create_client_schwab
+from logic.lib_time import now_et
 
 class UniverseManager:
     
@@ -100,24 +98,29 @@ class UniverseManager:
         return raw_df
 
     @staticmethod
-    def _save_universe_1d_snapshot(df: pl.DataFrame, universe_code: str, day_str: str | None = None):
+    def _save_universe_1d_snapshot(
+        df: pl.DataFrame,
+        universe_code: str,
+        day_str: str | None = None,
+        save_snapshot: bool | None = None,
+    ):
         """
         Appends/upserts today's point-in-time universe snapshot into data/months/YYYY-MM/universe_1d.parquet
-        when saving the primary u00 universe (skipped during isolated unit tests pointing universe_folder_path to /tmp).
+        when saving the primary u00 universe.
         """
         if universe_code != 'u00' or df.is_empty():
             return
-        # Only write to live data_months_path when universe_folder_path is the real project universes dir
-        default_u_dir = Path(__file__).resolve().parent.parent / 'universes'
-        if UniverseManager.universe_folder_path.resolve() != default_u_dir.resolve():
+        if save_snapshot is None:
+            default_u_dir = Path(__file__).resolve().parent.parent / 'universes'
+            save_snapshot = UniverseManager.universe_folder_path.resolve() == default_u_dir.resolve()
+        if not save_snapshot:
             return
         try:
-            target_day = day_str or datetime.now().strftime('%Y-%m-%d')
+            from logic.lib_parquet import atomic_write_parquet
+
+            target_day = day_str or now_et().strftime('%Y-%m-%d')
             ym = target_day[:7]
-            month_dir = UniverseManager.data_months_path / ym
-            month_dir.mkdir(parents=True, exist_ok=True)
-            out_path = month_dir / 'universe_1d.parquet'
-            tmp_path = month_dir / f'universe_1d.{os.getpid()}.tmp.parquet'
+            out_path = UniverseManager.data_months_path / ym / 'universe_1d.parquet'
 
             snap = df.with_columns([
                 pl.lit(target_day).str.to_date('%Y-%m-%d').alias('day'),
@@ -149,8 +152,7 @@ class UniverseManager:
             else:
                 combined = snap.sort(['day', 'ident'])
 
-            combined.write_parquet(tmp_path, compression='zstd', compression_level=3)
-            os.replace(tmp_path, out_path)
+            atomic_write_parquet(combined, out_path)
         except Exception as e:
             print(f"\tWarning: Failed saving universe_1d.parquet snapshot: {e}")
 
@@ -180,10 +182,11 @@ class UniverseManager:
         df.select('name').write_csv(UniverseManager.universe_folder_path / f"{universe_code}.csv")
         UniverseManager._save_universe_1d_snapshot(df, universe_code)
 
-        current_month = datetime.now().strftime('%m_%Y')
+        now_dt = now_et()
+        current_month = now_dt.strftime('%m_%Y')
         log_dir = UniverseManager.log_base_path / f"universe_change__{current_month}.log"
         with log_dir.open('a') as f:
-            timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            timestamp = now_dt.strftime('%Y-%m-%d %H:%M:%S')
             f.write(f"{timestamp} - Freshly Generated universe {universe_code} with {len(df)} symbols.\n")
 
     @staticmethod
@@ -261,11 +264,12 @@ class UniverseManager:
         added_stocks = list(set(after_stocks_list) - set(before_stocks_list))
         removed_stocks = list(set(before_stocks_list) - set(after_stocks_list))
 
-        current_month = datetime.now().strftime('%m_%Y')
+        now_dt = now_et()
+        current_month = now_dt.strftime('%m_%Y')
         log_dir = UniverseManager.log_base_path / f"universe_change__{current_month}.log"
         UniverseManager.log_base_path.mkdir(parents=True, exist_ok=True)
         with log_dir.open('a') as f:
-            timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            timestamp = now_dt.strftime('%Y-%m-%d %H:%M:%S')
             if added_stocks:
                 f.write(f"{timestamp} - Added {len(added_stocks)} symbols: {', '.join(str(s) for s in sorted(added_stocks))}\n")
             if removed_stocks:

@@ -9,7 +9,7 @@ class TestSmoke(unittest.TestCase):
         import scripts.gill_01_master as master
 
         self.assertTrue(callable(getattr(master, "run_tick", None)))
-        self.assertTrue(callable(getattr(master, "run_daemon_loop", None)))
+        self.assertTrue(callable(getattr(master, "run_service_loop", None)))
 
     def test_portal_routes_200(self):
         from interface.app import app
@@ -19,8 +19,11 @@ class TestSmoke(unittest.TestCase):
             resp = client.get(path)
             self.assertEqual(resp.status_code, 200, f"Route {path} returned {resp.status_code}")
 
+        dash_resp = client.get("/dashboard")
+        self.assertEqual(dash_resp.status_code, 302)
+
         with patch(
-            "logic.lib_clients.ping_all_api_clients",
+            "interface.api.ping_all_api_clients",
             return_value={"schwab": {"status": "ok", "latency_ms": 1}},
         ):
             resp = client.get("/api/diagnostics/ping")

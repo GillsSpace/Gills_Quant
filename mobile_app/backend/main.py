@@ -18,7 +18,6 @@ from token_service import (
     get_auth_url,
     get_token_status,
     perform_token_update,
-    upload_tokens_db,
 )
 
 cfg = get_config(ROOT_DIR)
@@ -71,14 +70,6 @@ def update_tokens_endpoint(req: UpdateTokenRequest = UpdateTokenRequest()):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/api/upload-db")
-def upload_db_endpoint():
-    try:
-        return upload_tokens_db()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
 @app.post("/update-token")
 async def update_token(file: UploadFile = File(...)):
     try:
@@ -94,7 +85,8 @@ if FRONTEND_DIST.exists():
 
     @app.get("/{full_path:path}")
     def serve_frontend(full_path: str):
+        base_dir = FRONTEND_DIST.resolve()
         file_path = (FRONTEND_DIST / full_path).resolve()
-        if str(file_path).startswith(str(FRONTEND_DIST.resolve())) and file_path.is_file():
+        if file_path.is_relative_to(base_dir) and file_path.is_file():
             return FileResponse(file_path)
         return FileResponse(FRONTEND_DIST / "index.html")

@@ -1,14 +1,21 @@
-from flask import Blueprint, jsonify, request
+import os
+
+from flask import Blueprint, jsonify, redirect, request
 import polars as pl
 
+from interface.libs.lib_logs import LOGS_DIR
+from interface.libs.lib_paper import get_paper_trading_summary
+from interface.libs.lib_ticker import get_ticker_stats_payload
 from logic.DataManager import DataManager
 from logic.DataReader import DataReader
 from logic.lib_clients import (
     get_schwab_auth_url,
     get_schwab_token_status,
     install_tokens_db,
+    ping_all_api_clients,
     refresh_schwab_tokens,
 )
+from logic.lib_time import now_et
 
 bp = Blueprint('api', __name__, url_prefix='/api')
 
@@ -107,3 +114,59 @@ def api_token_upload():
         return jsonify(res)
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 400
+
+
+@bp.route('/ticker/<path:symbol>')
+def get_ticker_stats(symbol):
+    range_param = request.args.get('range', '1Y')
+    try:
+        payload, status_code = get_ticker_stats_payload(symbol, range_param=range_param)
+        return payload, status_code
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+
+@bp.route('/logs/clear-cron-log', methods=['POST'])
+def clear_cron_log():
+    temp_cron_file = os.path.join(LOGS_DIR, 'temp_cron_log.log')
+    tmp_clear_file = os.path.join(LOGS_DIR, f'temp_cron_log.{os.getpid()}.tmp')
+    try:
+        os.makedirs(LOGS_DIR, exist_ok=True)
+        with open(tmp_clear_file, 'wb') as f:
+            f.write(b'')
+        os.replace(tmp_clear_file, temp_cron_file)
+    except Exception as e:
+        if os.path.exists(tmp_clear_file):
+            try:
+                os.remove(tmp_clear_file)
+            except Exception:
+                pass
+        print(f"Error clearing cron log: {e}")
+        if 'text/html' not in request.headers.get('Accept', ''):
+            return jsonify({'status': 'error', 'message': str(e)}), 500
+    if 'text/html' in request.headers.get('Accept', ''):
+        return redirect('/logs')
+    return jsonify({'status': 'success'})
+
+
+@bp.route('/diagnostics/ping')
+def api_diagnostics_ping():
+    return jsonify(ping_all_api_clients())
+
+
+@bp.route('/paper/stats')
+def api_paper_stats():
+    return jsonify(get_paper_trading_summary())
+
+
+@bp.route('/paper/reset', methods=['POST'])
+def api_paper_reset():
+    from strategies.gill_01_paper_runner import reset_paper_account
+    return jsonify(reset_paper_account())
+
+
+@bp.route('/paper/trigger-tick', methods=['POST'])
+def api_paper_trigger_tick():
+    from strategies.gill_01_paper_runner import run_paper_tick
+    now_dt = now_et()
+    return jsonify(run_paper_tick(now_dt.strftime('%Y-%m-%d'), now_dt.strftime('%H:%M')))

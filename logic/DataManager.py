@@ -1,20 +1,38 @@
+import json
 import os
 import shutil
-import calendar
 import time as tm
+from datetime import date, timedelta
+from pathlib import Path
+
 import numpy as np
-import pandas as pd
 import polars as pl
 
-import json
-from pathlib import Path
-from pandas.api.types import CategoricalDtype
-from datetime import datetime, timedelta, time, date
-
-from logic.lib_time import *
-from logic.UniverseManager import UniverseManager as UM
+from logic import lib_edgar as edgar_lib
 from logic import lib_parquet as ps
 from logic.DataReader import DataReader
+from logic.UniverseManager import UniverseManager as UM
+from logic.lib_time import (
+    get_nyse_close_time,
+    get_nyse_trading_days,
+    is_nyse_trading_day,
+    now_et,
+    return_day_str_range,
+    return_time_str_shift,
+)
+
+
+_KEY_QUOTE_COLS = {'day', 'time', 'ts', 'ident'}
+_EXTRA_QUOTE_SET = {
+    'reference.isHardToBorrow', 'reference.isShortable',
+    'regular.regularMarketLastPrice', 'regular.regularMarketLastSize', 'regular.regularMarketTradeTime',
+    'quote.askMICId', 'quote.bidMICId', 'quote.lastMICId',
+    'bar_volume_5m', 'is_backfilled',
+}
+_EXTRA_FUND_SET = {
+    'fundamental.sharesOutstanding', 'reference.cusip', 'reference.description',
+    'reference.fsiCode', 'reference.optionable', 'reference.ethOptionEligible',
+}
 
 
 class DataManager:
@@ -25,7 +43,6 @@ class DataManager:
     months_path = data_path / 'months'
     historic_daily_path = data_path / 'historic_daily'
     reference_path = data_path / 'reference'
-    current_path = reference_path
     current_edgar_file = reference_path / 'current_edgar_data.parquet'
 
     log_path = Path(__file__).resolve().parent.parent / 'logs'
@@ -165,215 +182,47 @@ class DataManager:
     F_DEBT_TO_EQUITY = 'fundamental.debtToEquity'
     #endregion
 
-    quote_fields = [
-        'reference.htbRate',
-        'reference.htbQuantity',
-        'extended.askPrice',
-        'extended.askSize',
-        'extended.bidPrice',
-        'extended.bidSize',
-        'extended.lastPrice',
-        'extended.lastSize',
-        'extended.tradeTime',
-        'extended.totalVolume',
-        'extended.quoteTime',
-        'extended.mark',
-        'quote.askPrice',
-        'quote.askSize',
-        'quote.askTime',
-        'quote.bidPrice',
-        'quote.bidSize',
-        'quote.bidTime',
-        'quote.lastPrice',
-        'quote.lastSize',
-        'quote.tradeTime',
-        'quote.totalVolume',
-        'quote.quoteTime',
-        'quote.mark',
-        'quote.52WeekHigh',
-        'quote.52WeekLow',
-        'quote.highPrice',
-        'quote.lowPrice',
-        'quote.markChange',
-        'quote.markPercentChange',
-        'quote.openPrice',
-        'quote.netChange',
-        'quote.netPercentChange',
-        'quote.securityStatus',
-        'quote.postMarketChange',
-        'quote.postMarketPercentChange',
-    ]
+    # Derive field inventories directly from lib_parquet schemas & lib_edgar so they never drift
+    quote_fields = [c for c in ps.QUOTES_5M_SCHEMA if c not in _KEY_QUOTE_COLS and c not in _EXTRA_QUOTE_SET]
+    extra_quote_fields = [c for c in ps.QUOTES_5M_SCHEMA if c in _EXTRA_QUOTE_SET]
 
-    extra_quote_fields = [
-        'reference.isHardToBorrow',
-        'reference.isShortable',
-        'regular.regularMarketLastPrice',
-        'regular.regularMarketLastSize',
-        'regular.regularMarketTradeTime',
-        'quote.askMICId',
-        'quote.bidMICId',
-        'quote.lastMICId',
-        'bar_volume_5m',
-        'is_backfilled',
-    ]
+    fundamental_fields = (
+        [c for c in ps.FUNDAMENTALS_1D_SCHEMA if c not in {'day', 'ident'} and c not in _EXTRA_FUND_SET]
+        + ['corporate.splitRatio', 'corporate.divAmount', 'fundamental.filingDate', 'fundamental.periodEndDate']
+        + [f'fundamental.{c}' for c in edgar_lib.ALL_EDGAR_METRIC_COLS]
+    )
+    extra_fundamental_fields = [c for c in ps.FUNDAMENTALS_1D_SCHEMA if c in _EXTRA_FUND_SET]
 
-    fundamental_fields = [
-        'assetSubType',
-        'ssid',
-        'reference.exchange',
-        'fundamental.avg10DaysVolume',
-        'fundamental.avg1YearVolume',
-        'fundamental.declarationDate',
-        'fundamental.divAmount',
-        'fundamental.divYield',
-        'fundamental.divExDate',
-        'fundamental.divFreq',
-        'fundamental.divPayDate',
-        'fundamental.divPayAmount',
-        'fundamental.eps',
-        'fundamental.lastEarningsDate',
-        'fundamental.nextDivExDate',
-        'fundamental.nextDivPayDate',
-        'fundamental.peRatio',
-        'fundamental.fundLeverageFactor',
-        'quote.closePrice',
-        'corporate.splitRatio',
-        'corporate.divAmount',
-        'fundamental.filingDate',
-        'fundamental.periodEndDate',
-        'fundamental.revenue',
-        'fundamental.costOfGoodsSold',
-        'fundamental.grossProfit',
-        'fundamental.operatingExpenses',
-        'fundamental.researchAndDevelopment',
-        'fundamental.sellingGeneralAdmin',
-        'fundamental.operatingIncome',
-        'fundamental.interestExpense',
-        'fundamental.pretaxIncome',
-        'fundamental.incomeTaxExpense',
-        'fundamental.netIncome',
-        'fundamental.depreciationAmortization',
-        'fundamental.ebitda',
-        'fundamental.epsBasic',
-        'fundamental.epsDiluted',
-        'fundamental.sharesDiluted',
-        'fundamental.cashAndEquivalents',
-        'fundamental.shortTermInvestments',
-        'fundamental.accountsReceivable',
-        'fundamental.inventory',
-        'fundamental.currentAssets',
-        'fundamental.ppAndENet',
-        'fundamental.goodwill',
-        'fundamental.intangibleAssets',
-        'fundamental.nonCurrentAssets',
-        'fundamental.totalAssets',
-        'fundamental.accountsPayable',
-        'fundamental.shortTermDebt',
-        'fundamental.currentLiabilities',
-        'fundamental.longTermDebt',
-        'fundamental.nonCurrentLiabilities',
-        'fundamental.totalLiabilities',
-        'fundamental.commonStock',
-        'fundamental.retainedEarnings',
-        'fundamental.stockholdersEquity',
-        'fundamental.netDebt',
-        'fundamental.operatingCashFlow',
-        'fundamental.capitalExpenditures',
-        'fundamental.freeCashFlow',
-        'fundamental.investingCashFlow',
-        'fundamental.financingCashFlow',
-        'fundamental.dividendsPaid',
-        'fundamental.shareRepurchases',
-        'fundamental.debtIssuance',
-        'fundamental.debtRepayment',
-        'fundamental.netChangeInCash',
-        'fundamental.grossMargin',
-        'fundamental.operatingMargin',
-        'fundamental.profitMargin',
-        'fundamental.roe',
-        'fundamental.roa',
-        'fundamental.currentRatio',
-        'fundamental.quickRatio',
-        'fundamental.debtToEquity',
-    ]
-
-    extra_fundamental_fields = [
-        'fundamental.sharesOutstanding',
-        'reference.cusip',
-        'reference.description',
-        'reference.fsiCode',
-        'reference.optionable',
-        'reference.ethOptionEligible',
-    ]
-
-    quote_securityStatus_dtype = CategoricalDtype(categories=[
-        'Normal', 'Halted', 'Closed', 'Unknown', 'None',
-    ], ordered=True)
-
-    fundamental_assetSubType_dtype = CategoricalDtype(categories=[
-        'ADR', 'COE', 'PRF', 'UIT', 'CEF', 'ETF', 'ETN',
-        'MUTUAL_FUND', 'MMF', 'INDEX', 'EQUITY', 'COMMON', 'OEF',
-    ], ordered=True)
-
-    fundamental_exchange_dtype = CategoricalDtype(categories=[
-        'N', 'A', '9', 'P', 'Q', 'Z', 'B', 'V', '3',
-    ], ordered=True)
-
-    def __init__(self):
-        p = ps.get_paths(self.data_path)
-        for path in [
-            self.current_path, self.log_path,
+    @staticmethod
+    def ensure_dirs():
+        p = ps.get_paths(DataManager.data_path)
+        for path in (
+            DataManager.log_path,
             p['staging'], p['months'], p['historic_daily'], p['reference'],
-        ]:
+        ):
             os.makedirs(path, exist_ok=True)
 
     @staticmethod
     def _log_error_symbols(error_symbols):
         if not error_symbols:
             return
-        current_month = datetime.now().strftime('%m_%Y')
+        now_dt = now_et()
+        current_month = now_dt.strftime('%m_%Y')
         log_path = DataManager.log_path / f"symbol_errors__{current_month}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open('a') as f:
-            timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            f.write(f"{timestamp} - Errors for symbols: {error_symbols}\n")
+            f.write(f"{now_dt.strftime('%Y-%m-%d %H:%M:%S')} - Errors for symbols: {error_symbols}\n")
 
     @staticmethod
     def _log_error_categories(missed_categories, category_type: str):
         if not missed_categories:
             return
-        current_month = datetime.now().strftime('%m_%Y')
+        now_dt = now_et()
+        current_month = now_dt.strftime('%m_%Y')
         log_path = DataManager.log_path / f"category_errors__{current_month}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open('a') as f:
-            timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            f.write(f"{timestamp} - Missed category for {category_type}: {missed_categories}\n")
-
-    @staticmethod
-    def _log_error_missed_idents(missed_idents):
-        if not missed_idents:
-            return
-        current_month = datetime.now().strftime('%m_%Y')
-        log_path = DataManager.log_path / f"missed_idents__{current_month}.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open('a') as f:
-            timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            f.write(f"{timestamp} - Missed idents: {missed_idents}\n")
-
-    @staticmethod
-    def add_db_day_shell(day, idents_for_day=None, is_initial_creation=False):
-        """
-        Parquet Lakehouse requires zero pre-allocated NaN day shells.
-        Ensures the target month directory exists and compacts any completed prior staging days.
-        """
-        p = ps.get_paths(DataManager.data_path)
-        ym = str(day)[:7]
-        (p['months'] / ym).mkdir(parents=True, exist_ok=True)
-        today_str = datetime.now().strftime('%Y-%m-%d')
-        if p['staging'].exists():
-            for s_dir in sorted(p['staging'].iterdir()):
-                if s_dir.is_dir() and len(s_dir.name) == 10 and s_dir.name < today_str:
-                    ps.compact_day(s_dir.name, data_path=DataManager.data_path)
+            f.write(f"{now_dt.strftime('%Y-%m-%d %H:%M:%S')} - Missed category for {category_type}: {missed_categories}\n")
 
     @staticmethod
     def create_new_db(initial_day):
@@ -389,7 +238,8 @@ class DataManager:
         """
         Pulls Schwab Level-1 quotes (skipping static fundamental payload via fields filter)
         and atomically writes a 5m Parquet staging tick + staging/latest.parquet in ~3ms.
-        Also updates the 20-year daily bar store at post-close EOD ('20:00' / '23:30').
+        Also appends today's EOD daily OHLCV bar to bars_1d.parquet 15m/20m after NYSE close
+        (16:15/16:20 ET regular, 13:15/13:20 ET half-days).
         """
         (raw_quotes_df, error_messages) = UM.return_universe_quotes_raw(
             DataManager.master_universe,
@@ -424,12 +274,10 @@ class DataManager:
         except Exception as e:
             print(f"Warning updating 1d bar store for {day}: {e}")
 
-        cat = DataReader(DataManager.data_path)
         return {
             'success': bool(res.get('success')),
             'symbols_written': int(res.get('symbols_written', 0)),
             'total_db_symbols': res.get('symbols_written', 0),
-            'active_days_count': len(cat.available_days()),
         }
 
     @staticmethod
@@ -484,30 +332,47 @@ class DataManager:
         )
 
     @staticmethod
+    def month_needs_compaction(year: int, month: int) -> bool:
+        """Returns True if YYYY-MM has uncompacted staging/daily files or lacks quotes_5m.parquet."""
+        p = ps.get_paths(DataManager.data_path)
+        ym = f"{int(year):04d}-{int(month):02d}"
+        month_dir = p['months'] / ym
+        daily_dir = month_dir / 'daily'
+        if daily_dir.exists() and any(daily_dir.glob('*.parquet')):
+            return True
+        if p['staging'].exists() and any(s.is_dir() and s.name.startswith(ym) for s in p['staging'].iterdir()):
+            return True
+        out_quotes = month_dir / 'quotes_5m.parquet'
+        if month_dir.exists() and not out_quotes.exists():
+            return any(month_dir.glob('*.parquet'))
+        return False
+
+    @staticmethod
     def compact_staging_days():
         """
         Compacts any completed staging days into daily Parquet files (<1s).
-        Monthly Parquet folders are self-contained and require zero destructive trimming.
+        Monthly Parquet folders are self-contained and require no retention trimming.
         """
         p = ps.get_paths(DataManager.data_path)
-        today_str = datetime.now().strftime('%Y-%m-%d')
+        now_dt = now_et()
+        today_str = now_dt.strftime('%Y-%m-%d')
+        now_hm = now_dt.strftime('%H:%M')
+        days_compacted = 0
         if p['staging'].exists():
             for s_dir in sorted(p['staging'].iterdir()):
                 if s_dir.is_dir() and len(s_dir.name) == 10 and s_dir.name <= today_str:
                     # Compact completed days (and today at 23:40 nightly maintenance)
-                    if s_dir.name < today_str or datetime.now().strftime('%H:%M') >= '23:35':
-                        ps.compact_day(s_dir.name, data_path=DataManager.data_path)
+                    if s_dir.name < today_str or now_hm >= '23:35':
+                        if ps.compact_day(s_dir.name, data_path=DataManager.data_path) is not None:
+                            days_compacted += 1
 
         cat = DataReader(DataManager.data_path)
         days = cat.available_days()
         idents = cat.available_idents()
         return {
-            'num_days_before': len(days),
+            'days_compacted': days_compacted,
             'num_days_after': len(days),
-            'days_removed': [],
-            'num_idents_before': len(idents),
             'num_idents_after': len(idents),
-            'idents_removed': [],
         }
 
     @staticmethod
@@ -632,10 +497,10 @@ class DataManager:
                             for r in sub_sd.iter_rows(named=True)
                         ]
                     if not splits:
-                        raw_sp = fetch_polygon_splits('2005-01-01', datetime.now().strftime('%Y-%m-%d'), ticker=sym)
+                        raw_sp = fetch_polygon_splits('2005-01-01', now_et().strftime('%Y-%m-%d'), ticker=sym)
                         splits = [{'date': s['execution_date'], 'ratio': float(s['split_to']) / float(s['split_from'])} for s in raw_sp if float(s.get('split_from') or 0) > 0]
                     if ca_df.is_empty():
-                        raw_dv = fetch_polygon_dividends('2005-01-01', datetime.now().strftime('%Y-%m-%d'), ticker=sym)
+                        raw_dv = fetch_polygon_dividends('2005-01-01', now_et().strftime('%Y-%m-%d'), ticker=sym)
                         special_divs = [
                             {
                                 'date': dv['ex_dividend_date'],
@@ -668,22 +533,25 @@ class DataManager:
         return len(missing_syms)
 
     @staticmethod
-    def backfill_missing_days_and_corporate_actions(backfill_5m: bool = False):
+    def backfill_missing_days_and_corporate_actions(
+        backfill_5m: bool = False,
+        sync_edgar: bool | None = None,
+    ):
         """
-        Detects missed weekday trading days in the current and previous month (e.g. after server downtime),
+        Detects missed NYSE trading days in the current and previous month (e.g. after server downtime),
         recovers corporate actions and missed SEC EDGAR filings across the gap, and optionally recovers
         5-minute intraday bars via Schwab's 6.5-month 5m price_history endpoint.
         """
         cat = DataReader(DataManager.data_path)
         existing_days = set(cat.available_days())
-        current_date = datetime.now().date()
+        current_date = now_et().date()
         first_curr = current_date.replace(day=1)
         last_prev = first_curr - timedelta(days=1)
         start_date_str = last_prev.replace(day=1).strftime('%Y-%m-%d')
         end_date_str = current_date.strftime('%Y-%m-%d')
 
-        expected_weekdays = return_day_str_range(start_date_str, end_date_str, exclude_weekends=True)
-        missing_days = [d for d in expected_weekdays if d not in existing_days and d < end_date_str]
+        expected_trading_days = get_nyse_trading_days(start_date_str, end_date_str)
+        missing_days = [d for d in expected_trading_days if d not in existing_days and d < end_date_str]
         if not missing_days:
             return []
 
@@ -700,11 +568,21 @@ class DataManager:
             return []
         missing_days = unrecovered_days
 
-        # 1. Recover corporate actions across [first_missing, last_missing] in one range call
-        DataManager.save_corporate_actions_range_wrapper(missing_days[0], missing_days[-1])
+        try:
+            u_syms = UM.return_universe_list(DataManager.master_universe)
+        except Exception:
+            u_syms = None
 
-        # 2. Recover missed SEC EDGAR 10-K/10-Q filings on live path
-        if Path(DataManager.data_path).resolve() == ps.DEFAULT_DATA_PATH.resolve():
+        # 1. Recover corporate actions across [first_missing, last_missing] in one range call
+        ps.save_corporate_actions_range(missing_days[0], missing_days[-1], data_path=DataManager.data_path, symbols=u_syms)
+
+        # 2. Recover missed SEC EDGAR 10-K/10-Q filings on live path (or when explicitly requested)
+        should_sync_edgar = (
+            Path(DataManager.data_path).resolve() == ps.DEFAULT_DATA_PATH.resolve()
+            if sync_edgar is None
+            else sync_edgar
+        )
+        if should_sync_edgar:
             try:
                 from logic.lib_edgar import detect_todays_filing_symbols, update_current_edgar_data_file
                 syms = detect_todays_filing_symbols(start_date=missing_days[0], end_date=missing_days[-1], max_retries=3)
@@ -715,12 +593,8 @@ class DataManager:
 
         # 3. Optional 5-minute intraday recovery
         if backfill_5m:
-            try:
-                u_syms = UM.return_universe_list(DataManager.master_universe)
-            except Exception:
-                u_syms = []
             for d in missing_days:
-                ps.backfill_intraday_day_from_schwab(d, symbols=u_syms, data_path=DataManager.data_path)
+                ps.backfill_intraday_day_from_schwab(d, symbols=u_syms or [], data_path=DataManager.data_path)
         else:
             try:
                 gap_marker.parent.mkdir(parents=True, exist_ok=True)
@@ -730,15 +604,6 @@ class DataManager:
                 pass
 
         return missing_days
-
-    @staticmethod
-    def save_corporate_actions_range_wrapper(start_day: str, end_day: str):
-        syms = None
-        try:
-            syms = UM.return_universe_list(DataManager.master_universe)
-        except Exception:
-            syms = None
-        return ps.save_corporate_actions_range(start_day, end_day, data_path=DataManager.data_path, symbols=syms)
 
     @staticmethod
     def gen_test_db(num_days: int, num_idents: int, start_date: str, num_full_nan_idents: int, random_day_skips: bool = True):

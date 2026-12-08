@@ -10,22 +10,56 @@ daily + 18-year PIT SEC EDGAR history store (`data/historic_daily/`).
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Iterable, Literal, Sequence
+from typing import Any, Literal, Sequence
 
 import numpy as np
 import pandas as pd
 import polars as pl
 
+from logic.lib_edgar import ALL_EDGAR_METRIC_COLS
 from logic.lib_parquet import (
+    BARS_1D_SCHEMA,
+    CORPORATE_ACTIONS_SCHEMA,
     DEFAULT_DATA_PATH,
     FUNDAMENTALS_1D_SCHEMA,
     QUOTES_5M_SCHEMA,
+    Bar1dVar,
+    CorporateVar,
+    FundamentalVar,
+    QuoteVar,
     get_paths,
     unadjust_schwab_daily_candles,
 )
-from logic.lib_edgar import ALL_EDGAR_METRIC_COLS
+from logic.lib_time import get_nyse_close_map, is_nyse_trading_day, now_et
+
+EdgarVar = Literal[
+    'fundamental.filingDate', 'fundamental.periodEndDate',
+    'fundamental.revenue', 'fundamental.costOfGoodsSold', 'fundamental.grossProfit',
+    'fundamental.operatingExpenses', 'fundamental.researchAndDevelopment', 'fundamental.sellingGeneralAdmin',
+    'fundamental.operatingIncome', 'fundamental.interestExpense', 'fundamental.pretaxIncome',
+    'fundamental.incomeTaxExpense', 'fundamental.netIncome', 'fundamental.depreciationAmortization',
+    'fundamental.epsBasic', 'fundamental.epsDiluted', 'fundamental.sharesDiluted',
+    'fundamental.cashAndEquivalents', 'fundamental.shortTermInvestments', 'fundamental.accountsReceivable',
+    'fundamental.inventory', 'fundamental.currentAssets', 'fundamental.ppAndENet',
+    'fundamental.goodwill', 'fundamental.intangibleAssets', 'fundamental.nonCurrentAssets',
+    'fundamental.totalAssets', 'fundamental.accountsPayable', 'fundamental.shortTermDebt',
+    'fundamental.currentLiabilities', 'fundamental.longTermDebt', 'fundamental.nonCurrentLiabilities',
+    'fundamental.totalLiabilities', 'fundamental.commonStock', 'fundamental.retainedEarnings',
+    'fundamental.stockholdersEquity', 'fundamental.operatingCashFlow', 'fundamental.capitalExpenditures',
+    'fundamental.investingCashFlow', 'fundamental.financingCashFlow', 'fundamental.dividendsPaid',
+    'fundamental.shareRepurchases', 'fundamental.debtIssuance', 'fundamental.debtRepayment',
+    'fundamental.netChangeInCash', 'fundamental.ebitda', 'fundamental.netDebt', 'fundamental.freeCashFlow',
+    'fundamental.grossMargin', 'fundamental.operatingMargin', 'fundamental.profitMargin',
+    'fundamental.roe', 'fundamental.roa', 'fundamental.currentRatio', 'fundamental.quickRatio',
+    'fundamental.debtToEquity',
+]
+
+PanelVar = QuoteVar | FundamentalVar | EdgarVar | CorporateVar
+Panel1dVar = Bar1dVar | EdgarVar
+AdjustMode = Literal['none', 'split', 'total_return']
 
 PRICE_COLS_5M = {
     'quote.openPrice', 'quote.highPrice', 'quote.lowPrice', 'quote.lastPrice',
@@ -414,13 +448,63 @@ class DataReader:
         DataReader._reject_date_as_arg(raw, 'idents' if idents is not None else 'ident')
         return [raw] if isinstance(raw, str) else list(raw)
 
+    @staticmethod
+    def _normalize_adjust(adjust: bool | str) -> AdjustMode:
+        if isinstance(adjust, bool):
+            return 'total_return' if adjust else 'none'
+        adj_norm = str(adjust).lower().strip()
+        if adj_norm in ('none', 'split', 'total_return'):
+            return adj_norm  # type: ignore[return-value]
+        raise ValueError(f"Invalid adjust '{adjust}'. Expected bool or 'none' | 'split' | 'total_return'.")
+
+    @staticmethod
+    def _parse_intraday_freq_minutes(freq: str) -> int:
+        f_norm = str(freq).lower().strip()
+        if f_norm == '5m':
+            return 5
+        m = re.fullmatch(r'(\d+)(m|h)', f_norm)
+        if not m:
+            raise ValueError(
+                f"Unsupported intraday frequency '{freq}' for 5m store. "
+                "Use Polars intraday durations ('5m', '10m', '15m', '30m', '1h', '2h', '4h'), "
+                "use start_time='16:00', end_time='16:00' for 16:00 ET intraday snapshots, "
+                "or call bars_1d() / panel_1d() for historic daily data."
+            )
+        step_m = int(m.group(1)) * (60 if m.group(2) == 'h' else 1)
+        if step_m < 5 or step_m % 5 != 0:
+            raise ValueError(
+                f"Intraday freq '{freq}' must be a multiple of 5m (e.g. '5m', '15m', '30m', '1h')."
+            )
+        return step_m
+
+    @staticmethod
+    def _apply_rth_calendar_filter(df: pl.DataFrame, apply_close_cap: bool) -> pl.DataFrame:
+        if df.is_empty():
+            return df
+        unique_days = [d for d in df['day'].unique().to_list() if d is not None]
+        trading_days = [d for d in unique_days if is_nyse_trading_day(d)]
+        if not trading_days:
+            return df.head(0)
+        if len(trading_days) < len(unique_days):
+            df = df.filter(pl.col('day').is_in(trading_days))
+        if apply_close_cap and not df.is_empty():
+            day_strs = [d.strftime('%Y-%m-%d') for d in trading_days]
+            close_map = get_nyse_close_map(day_strs)
+            early_closes = {d: c for d, c in zip(trading_days, (close_map[s] for s in day_strs)) if c != '16:00'}
+            if early_closes:
+                cond = pl.lit(True)
+                for d_val, c_str in early_closes.items():
+                    cond = cond & ((pl.col('day') != d_val) | (pl.col('time') <= c_str))
+                df = df.filter(cond)
+        return df
+
     # ------------------------------------------------------------------
     # Core 5-Minute & Daily Readers
     # ------------------------------------------------------------------
     def quotes(
         self,
-        vars: str | Sequence[str] | None = None,
-        ident: str | Sequence[str] | None = None,
+        vars: QuoteVar | Sequence[QuoteVar] | None = None,
+        idents: str | Sequence[str] | None = None,
         start: str | None = None,
         end: str | None = None,
         day: str | None = None,
@@ -428,24 +512,10 @@ class DataReader:
         start_time: str | None = None,
         end_time: str | None = None,
         freq: str = '5m',
-        idents: str | Sequence[str] | None = None,
+        *,
+        ident: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
-        import re as _re
-        f_norm = str(freq).lower().strip()
-        if f_norm != '5m':
-            m = _re.fullmatch(r'(\d+)(m|h)', f_norm)
-            if not m:
-                raise ValueError(
-                    f"Unsupported intraday frequency '{freq}' for 5m store. "
-                    "Use Polars intraday durations ('5m', '10m', '15m', '30m', '1h', '2h', '4h'), "
-                    "use start_time='16:00', end_time='16:00' for 16:00 ET intraday snapshots, "
-                    "or call bars_1d() / panel_1d() for historic daily data."
-                )
-            step_m = int(m.group(1)) * (60 if m.group(2) == 'h' else 1)
-            if step_m < 5 or step_m % 5 != 0:
-                raise ValueError(
-                    f"Intraday freq '{freq}' must be a multiple of 5m (e.g. '5m', '15m', '30m', '1h')."
-                )
+        step_m = self._parse_intraday_freq_minutes(freq)
 
         if day is not None:
             start = day[:10]
@@ -494,8 +564,9 @@ class DataReader:
                 lf = lf.filter(pl.col('time') >= t_start)
             if t_end is not None:
                 lf = lf.filter(pl.col('time') <= t_end)
-            if f_norm != '5m':
-                lf = self._apply_freq_filter(lf, f_norm)
+            if step_m != 5:
+                mins_col = pl.col('time').str.slice(0, 2).cast(pl.Int32) * 60 + pl.col('time').str.slice(3, 2).cast(pl.Int32)
+                lf = lf.filter((mins_col % step_m) == 0)
 
             schema_names = set(lf.collect_schema().names())
             if read_cols is not None:
@@ -511,6 +582,8 @@ class DataReader:
                 sub = sub.with_columns(pl.col('ts').cast(pl.Datetime('ms')))
             if kind == 'staging_dir' and not sub.is_empty():
                 sub = sub.unique(subset=['ident', 'day', 'time'], keep='last')
+            if rth and not sub.is_empty():
+                sub = self._apply_rth_calendar_filter(sub, apply_close_cap=(end_time is None))
             if not sub.is_empty():
                 frames.append(sub)
 
@@ -520,35 +593,14 @@ class DataReader:
 
         return pl.concat(frames, how='diagonal_relaxed').sort(['ts', 'ident'])
 
-    @staticmethod
-    def _apply_freq_filter(lf: pl.LazyFrame, freq: str) -> pl.LazyFrame:
-        import re as _re
-        f = str(freq).lower().strip()
-        if f == '5m':
-            return lf
-        m = _re.fullmatch(r'(\d+)(m|h)', f)
-        if not m:
-            raise ValueError(
-                f"Unsupported intraday frequency '{freq}' for 5m store. "
-                "Use Polars intraday durations ('5m', '10m', '15m', '30m', '1h', '2h', '4h'), "
-                "use start_time='16:00', end_time='16:00' for 16:00 ET intraday snapshots, "
-                "or call bars_1d() / panel_1d() for historic daily data."
-            )
-        step = int(m.group(1)) * (60 if m.group(2) == 'h' else 1)
-        if step < 5 or step % 5 != 0:
-            raise ValueError(
-                f"Intraday freq '{freq}' must be a multiple of 5m (e.g. '5m', '15m', '30m', '1h')."
-            )
-        mins_col = pl.col('time').str.slice(0, 2).cast(pl.Int32) * 60 + pl.col('time').str.slice(3, 2).cast(pl.Int32)
-        return lf.filter((mins_col % step) == 0)
-
     def fundamentals(
         self,
-        vars: str | Sequence[str] | None = None,
-        ident: str | Sequence[str] | None = None,
+        vars: FundamentalVar | Sequence[FundamentalVar] | None = None,
+        idents: str | Sequence[str] | None = None,
         start: str | None = None,
         end: str | None = None,
-        idents: str | Sequence[str] | None = None,
+        *,
+        ident: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         p = self.paths()
         f_files = sorted(p['months'].glob('*/fundamentals_1d.parquet')) if p['months'].exists() else []
@@ -578,11 +630,12 @@ class DataReader:
 
     def corporate_actions(
         self,
-        ident: str | Sequence[str] | None = None,
+        idents: str | Sequence[str] | None = None,
         start: str | None = None,
         end: str | None = None,
         use_all_history: bool = False,
-        idents: str | Sequence[str] | None = None,
+        *,
+        ident: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         p = self.paths()
         all_ca = p['historic_daily'] / 'corporate_actions_all.parquet'
@@ -593,7 +646,6 @@ class DataReader:
             if not ca_files and all_ca.exists():
                 ca_files = [all_ca]
         if not ca_files:
-            from logic.lib_parquet import CORPORATE_ACTIONS_SCHEMA
             return pl.DataFrame(schema=CORPORATE_ACTIONS_SCHEMA)
 
         req_idents = self._resolve_ident_alias(ident, idents)
@@ -608,12 +660,13 @@ class DataReader:
 
     def edgar_filings(
         self,
-        ident: str | Sequence[str] | None = None,
+        idents: str | Sequence[str] | None = None,
         as_of_end: str | None = None,
         period_type: str = 'Q',
         use_all_history: bool = False,
-        idents: str | Sequence[str] | None = None,
         latest_period_only: bool = True,
+        *,
+        ident: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         p = self.paths()
         req_idents = self._resolve_ident_alias(ident, idents)
@@ -659,16 +712,16 @@ class DataReader:
 
     def bars_1d(
         self,
-        ident: str | Sequence[str] | None = None,
+        idents: str | Sequence[str] | None = None,
         start: str | None = None,
         end: str | None = None,
-        idents: str | Sequence[str] | None = None,
+        *,
+        ident: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         """
         Reads raw 20-year ACTUAL (unadjusted as-traded) daily OHLCV rows from
         `data/historic_daily/bars_1d.parquet` with predicate pushdown.
         """
-        from logic.lib_parquet import BARS_1D_SCHEMA
         req_idents = self._resolve_ident_alias(ident, idents)
         bars_file = self.paths()['historic_daily'] / 'bars_1d.parquet'
         if not bars_file.exists():
@@ -684,11 +737,12 @@ class DataReader:
 
     def universe_1d(
         self,
-        ident: str | Sequence[str] | None = None,
+        idents: str | Sequence[str] | None = None,
         start: str | None = None,
         end: str | None = None,
         asset_type: Literal['all', 'stocks', 'funds'] = 'all',
-        idents: str | Sequence[str] | None = None,
+        *,
+        ident: str | Sequence[str] | None = None,
     ) -> pl.DataFrame:
         """
         Reads daily point-in-time `u00` universe snapshots (`sector`, `industry`, `type`,
@@ -792,7 +846,7 @@ class DataReader:
     # ------------------------------------------------------------------
     def panel(
         self,
-        vars: str | Sequence[str],
+        vars: PanelVar | Sequence[PanelVar],
         start: str | None = None,
         end: str | None = None,
         idents: Sequence[str] | None = None,
@@ -800,27 +854,29 @@ class DataReader:
         rth: bool = True,
         start_time: str | None = None,
         end_time: str | None = None,
-        adjust: bool = True,
+        adjust: bool | AdjustMode = True,
         asset_type: Literal['all', 'stocks', 'funds'] = 'all',
         as_of_day: str | None = None,
-        ident: str | Sequence[str] | None = None,
         clean: bool = True,
+        *,
+        ident: str | Sequence[str] | None = None,
     ) -> Panel:
         self._reject_date_as_arg(vars, 'vars')
         var_list = [vars] if isinstance(vars, str) else list(vars)
         at_norm = self._normalize_asset_type(asset_type)
+        adj_mode = self._normalize_adjust(adjust)
         resolved_arg = self._resolve_ident_alias(ident, idents)
         target_idents = sorted(resolved_arg) if resolved_arg is not None else self.available_idents(start=start, end=end, asset_type=at_norm)
         if not target_idents:
             return Panel({v: np.empty((0, 0)) for v in var_list}, np.array([]), [])
 
         q_vars = [v for v in var_list if v in QUOTES_5M_SCHEMA and v not in ('day', 'time', 'ts', 'ident')]
-        need_mark_for_div = adjust and any(v in PRICE_COLS_5M for v in var_list)
+        need_mark_for_div = (adj_mode == 'total_return') and any(v in PRICE_COLS_5M for v in var_list)
         fetch_q = list(dict.fromkeys(q_vars + (['quote.mark'] if need_mark_for_div else [])))
 
         q_df = self.quotes(
             vars=fetch_q if fetch_q else ['quote.mark'],
-            ident=target_idents,
+            idents=target_idents,
             start=start,
             end=end,
             rth=rth,
@@ -828,9 +884,6 @@ class DataReader:
             end_time=end_time,
             freq=freq,
         )
-        if rth and not q_df.is_empty():
-            # Exclude Saturdays & Sundays
-            q_df = q_df.filter(pl.col('day').dt.weekday() <= 5)
 
         if q_df.is_empty():
             return Panel({v: np.empty((0, len(target_idents))) for v in var_list}, np.array([]), target_idents)
@@ -840,7 +893,8 @@ class DataReader:
         day_strs = [d.strftime('%Y-%m-%d') for d in grid_ts_df['day'].to_list()]
         time_strs = grid_ts_df['time'].to_numpy()
         unique_days = sorted(set(day_strs))
-        day_idx_for_t = np.array([unique_days.index(d) for d in day_strs], dtype=np.int64)
+        d_to_di = {d: idx for idx, d in enumerate(unique_days)}
+        day_idx_for_t = np.array([d_to_di[d] for d in day_strs], dtype=np.int64)
 
         n_t = len(ts_vals)
         n_s = len(target_idents)
@@ -850,9 +904,10 @@ class DataReader:
         # Precompute PIT adjustments if requested
         price_mult_d = np.ones((len(unique_days), n_s), dtype=np.float64)
         vol_mult_d = np.ones((len(unique_days), n_s), dtype=np.float64)
-        if adjust:
-            close_lookup: dict[tuple[str, str], float] = {}
-            if 'quote.mark' in q_df.columns:
+        if adj_mode != 'none':
+            close_lookup: dict[tuple[str, str], float] | None = None
+            if adj_mode == 'total_return' and 'quote.mark' in q_df.columns:
+                close_lookup = {}
                 eod_m = (
                     q_df.filter(pl.col('quote.mark').is_not_null())
                     .sort('ts')
@@ -865,7 +920,7 @@ class DataReader:
                 days=unique_days,
                 idents=target_idents,
                 as_of_day=as_of_day or unique_days[-1],
-                mode='total_return',
+                mode=adj_mode,
                 close_lookup=close_lookup,
             )
 
@@ -883,7 +938,7 @@ class DataReader:
                 else:
                     arr = np.full((n_t, n_s), np.nan, dtype=np.float64)
                     arr[row_i, col_j] = col_series.cast(pl.Float64, strict=False).to_numpy()
-                    if adjust:
+                    if adj_mode != 'none':
                         if v in PRICE_COLS_5M:
                             arr *= price_mult_d[day_idx_for_t]
                         elif v in VOLUME_COLS_5M:
@@ -895,8 +950,7 @@ class DataReader:
         # 2. Populate daily Schwab fundamentals if requested
         f_vars = [v for v in var_list if v in FUNDAMENTALS_1D_SCHEMA and v not in ('day', 'ident') and v not in out_arrays]
         if f_vars:
-            f_df = self.fundamentals(vars=f_vars, ident=target_idents, start=unique_days[0], end=unique_days[-1])
-            d_to_di = {d: idx for idx, d in enumerate(unique_days)}
+            f_df = self.fundamentals(vars=f_vars, idents=target_idents, start=unique_days[0], end=unique_days[-1])
             for v in f_vars:
                 if v not in f_df.columns:
                     out_arrays[v] = np.full((n_t, n_s), np.nan, dtype=np.float64)
@@ -909,32 +963,30 @@ class DataReader:
                     f_sj = np.array([sym_to_j[s] for s in valid_f['ident'].to_list()], dtype=np.int64)
                     vals = valid_f[v].to_list() if is_obj else valid_f[v].cast(pl.Float64, strict=False).to_numpy()
                     d_mat[f_di, f_sj] = vals
-                if adjust and not is_obj and v in PRICE_COLS_5M:
+                if adj_mode != 'none' and not is_obj and v in PRICE_COLS_5M:
                     d_mat *= price_mult_d
                 out_arrays[v] = d_mat[day_idx_for_t]
 
         # 3. Populate point-in-time SEC EDGAR fundamentals via backward join_asof (filed_date <= day)
         ed_vars = [v for v in var_list if v in EDGAR_FVAR_SET and v not in out_arrays]
         if ed_vars:
-            ed_df = self.edgar_filings(ident=target_idents, as_of_end=as_of_day or unique_days[-1], period_type='Q')
+            ed_df = self.edgar_filings(idents=target_idents, as_of_end=as_of_day or unique_days[-1], period_type='Q')
             if ed_df.is_empty():
                 for v in ed_vars:
                     out_arrays[v] = np.full((n_t, n_s), np.nan, dtype=np.float64)
             else:
-                grid_1d = pl.DataFrame({
-                    'day': [date.fromisoformat(d) for d in unique_days for _ in target_idents],
-                    'ident': target_idents * len(unique_days),
-                }).sort(['ident', 'day'])
-                ed_sorted = ed_df.sort(['ident', 'filed_date']).sort('filed_date')
-                grid_sorted = grid_1d.sort('day')
+                grid_sorted = (
+                    pl.DataFrame({'day': [date.fromisoformat(d) for d in unique_days]})
+                    .join(pl.DataFrame({'ident': target_idents}), how='cross')
+                    .sort('day')
+                )
                 joined = grid_sorted.join_asof(
-                    ed_sorted,
+                    ed_df.sort('filed_date'),
                     left_on='day',
                     right_on='filed_date',
                     by='ident',
                     strategy='backward',
                 )
-                d_to_di = {d: idx for idx, d in enumerate(unique_days)}
                 j_di = np.array([d_to_di[d.strftime('%Y-%m-%d')] for d in joined['day'].to_list()], dtype=np.int64)
                 j_sj = np.array([sym_to_j[s] for s in joined['ident'].to_list()], dtype=np.int64)
                 for v in ed_vars:
@@ -949,8 +1001,7 @@ class DataReader:
         # 4. Populate sparse corporate action columns if explicitly requested
         ca_vars = [v for v in var_list if v in CORP_FVAR_SET and v not in out_arrays]
         if ca_vars:
-            ca_df = self.corporate_actions(ident=target_idents, start=unique_days[0], end=unique_days[-1])
-            d_to_di = {d: idx for idx, d in enumerate(unique_days)}
+            ca_df = self.corporate_actions(idents=target_idents, start=unique_days[0], end=unique_days[-1])
             for v in ca_vars:
                 d_mat = np.full((len(unique_days), n_s), np.nan, dtype=np.float64)
                 if not ca_df.is_empty() and v in ca_df.columns:
@@ -965,16 +1016,17 @@ class DataReader:
 
     def panel_1d(
         self,
-        vars: str | Sequence[str] = ('close', 'volume'),
+        vars: Panel1dVar | Sequence[Panel1dVar] = ('close', 'volume'),
         start: str = '2006-01-01',
         end: str | None = None,
         idents: Sequence[str] | None = None,
-        adjust: Literal['none', 'split', 'total_return'] = 'total_return',
+        adjust: bool | AdjustMode = 'total_return',
         edgar_period: Literal['Q', 'FY'] = 'Q',
         asset_type: Literal['all', 'stocks', 'funds'] = 'all',
         as_of_day: str | None = None,
-        ident: str | Sequence[str] | None = None,
         clean: bool = True,
+        *,
+        ident: str | Sequence[str] | None = None,
     ) -> Panel:
         """
         Loads 20-year daily actual-price OHLCV (`data/historic_daily/bars_1d.parquet`) paired seamlessly
@@ -984,6 +1036,7 @@ class DataReader:
         self._reject_date_as_arg(vars, 'vars')
         var_list = [vars] if isinstance(vars, str) else list(vars)
         at_norm = self._normalize_asset_type(asset_type)
+        adj_mode = self._normalize_adjust(adjust)
         p = self.paths()
         bars_file = p['historic_daily'] / 'bars_1d.parquet'
         if not bars_file.exists():
@@ -997,7 +1050,7 @@ class DataReader:
             resolved_idents = [s for s in resolved_idents if s in allowed]
 
         s_dt = date.fromisoformat(start[:10])
-        e_dt = date.fromisoformat(end[:10]) if end else date.today()
+        e_dt = date.fromisoformat(end[:10]) if end else now_et().date()
         lf = pl.scan_parquet(bars_file).filter((pl.col('day') >= s_dt) & (pl.col('day') <= e_dt))
         if resolved_idents is not None:
             lf = lf.filter(pl.col('ident').is_in(resolved_idents))
@@ -1016,7 +1069,7 @@ class DataReader:
         col_j = np.array([s_to_j[s] for s in bars_df['ident'].to_list()], dtype=np.int64)
 
         close_lookup: dict[tuple[str, str], float] | None = None
-        if adjust == 'total_return':
+        if adj_mode == 'total_return':
             close_lookup = {
                 (d.strftime('%Y-%m-%d'), s): float(c)
                 for d, s, c in zip(bars_df['day'].to_list(), bars_df['ident'].to_list(), bars_df['close'].to_list())
@@ -1026,7 +1079,7 @@ class DataReader:
             days=unique_days,
             idents=target_idents,
             as_of_day=as_of_day or unique_days[-1],
-            mode=adjust,
+            mode=adj_mode,
             close_lookup=close_lookup,
             use_all_history=True,
         )
@@ -1037,7 +1090,7 @@ class DataReader:
             if v in bar_price_cols or v == 'volume':
                 arr = np.full((n_d, n_s), np.nan, dtype=np.float64)
                 arr[row_i, col_j] = bars_df[v].cast(pl.Float64).to_numpy()
-                if adjust != 'none':
+                if adj_mode != 'none':
                     arr *= (v_mult if v == 'volume' else p_mult)
                 if clean and v in bar_price_cols:
                     arr[arr <= 0] = np.nan
@@ -1045,15 +1098,16 @@ class DataReader:
 
         ed_vars = [v for v in var_list if v in EDGAR_FVAR_SET and v not in out_arrays]
         if ed_vars:
-            ed_df = self.edgar_filings(ident=target_idents, as_of_end=as_of_day or unique_days[-1], period_type=edgar_period, use_all_history=True)
+            ed_df = self.edgar_filings(idents=target_idents, as_of_end=as_of_day or unique_days[-1], period_type=edgar_period, use_all_history=True)
             if ed_df.is_empty():
                 for v in ed_vars:
                     out_arrays[v] = np.full((n_d, n_s), np.nan, dtype=np.float64)
             else:
-                grid_1d = pl.DataFrame({
-                    'day': [date.fromisoformat(d) for d in unique_days for _ in target_idents],
-                    'ident': target_idents * n_d,
-                }).sort('day')
+                grid_1d = (
+                    pl.DataFrame({'day': [date.fromisoformat(d) for d in unique_days]})
+                    .join(pl.DataFrame({'ident': target_idents}), how='cross')
+                    .sort('day')
+                )
                 joined = grid_1d.join_asof(
                     ed_df.sort('filed_date'),
                     left_on='day',
@@ -1096,8 +1150,8 @@ class DataReader:
             return pl.DataFrame()
         if adjust == 'split':
             return unadjust_schwab_daily_candles(candles, symbol=symbol, splits=[])
-        start_y = (datetime.now().date() - timedelta(days=366 * years)).strftime('%Y-%m-%d')
-        end_y = datetime.now().strftime('%Y-%m-%d')
+        start_y = (now_et().date() - timedelta(days=366 * years)).strftime('%Y-%m-%d')
+        end_y = now_et().strftime('%Y-%m-%d')
         raw_splits = fetch_polygon_splits(start_y, end_y, ticker=symbol)
         splits = [
             {'date': s['execution_date'], 'ratio': float(s['split_to']) / float(s['split_from'])}

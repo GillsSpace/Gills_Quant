@@ -6,7 +6,7 @@ After=network.target tailscaled.service
 User=willse
 WorkingDirectory=/home/willse/Gills_Quant
 Environment="POLARS_MAX_THREADS=4"
-ExecStart=/home/willse/Gills_Quant/.venv/bin/python -m scripts.gill_01_master --daemon
+ExecStart=/home/willse/Gills_Quant/.venv/bin/python -m scripts.gill_01_master
 StandardOutput=append:/home/willse/Gills_Quant/logs/temp_cron_log.log
 StandardError=append:/home/willse/Gills_Quant/logs/temp_cron_log.log
 Restart=always

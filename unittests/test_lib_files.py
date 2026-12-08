@@ -96,22 +96,21 @@ class TestLibFiles(unittest.TestCase):
         # Check fundamental flag reset
         self.assertFalse(res['fundamental_data_pulled_today'])
 
-        # Check cron status reset with all jobs set to Scheduled
+        # Check cron status reset with all highlighted jobs set to Scheduled
         self.assertEqual(res['cron_status']['daily_status_reset'], 'Scheduled')
-        self.assertEqual(res['cron_status']['sec_ticker_cik_map'], 'Scheduled')
-        self.assertEqual(res['cron_status']['sec_rss_filings'], 'Scheduled')
-        self.assertEqual(res['cron_status']['sec_xbrl_facts'], 'Scheduled')
+        self.assertEqual(res['cron_status']['sec_edgar_pipeline'], 'Scheduled')
         self.assertEqual(res['cron_status']['daily_fundamentals'], 'Scheduled')
         self.assertEqual(res['cron_status']['universe_regeneration'], 'Scheduled')
-        self.assertEqual(res['cron_status']['staging_compaction'], 'Scheduled')
-        self.assertEqual(res['cron_status']['monthly_compaction'], 'Scheduled')
+        self.assertEqual(res['cron_status']['nightly_compaction'], 'Scheduled')
         self.assertEqual(res['cron_status']['daily_notification'], 'Scheduled')
+        self.assertIn('status_date', res)
 
         # Check persistent fields preserved & legacy keys pruned
         self.assertEqual(res['u00_symbols_count'], 9800)
         self.assertNotIn('hot_db_symbols_count', res)
         self.assertNotIn('fundamental_retry', res['cron_status'])
         self.assertNotIn('retention_trim', res['cron_status'])
+        self.assertNotIn('sec_ticker_cik_map', res['cron_status'])
 
         # Check filing cache cleared
         with open(self.filings_file, 'r') as f:
@@ -126,14 +125,13 @@ class TestLibFiles(unittest.TestCase):
         with open(self.status_file, 'w') as f:
             json.dump(initial_data, f)
 
-        update_cron_status("sec_ticker_cik_map", "Completed", base_path=self.test_path)
+        update_cron_status("sec_edgar_pipeline", "Completed", base_path=self.test_path)
 
         with open(self.status_file, 'r') as f:
             res = json.load(f)
 
-        self.assertEqual(res['cron_status']['sec_ticker_cik_map'], 'Completed')
+        self.assertEqual(res['cron_status']['sec_edgar_pipeline'], 'Completed')
         self.assertEqual(res['cron_status']['daily_status_reset'], 'Scheduled')
-        self.assertEqual(res['cron_status']['sec_rss_filings'], 'Scheduled')
         self.assertEqual(res['cron_status']['daily_fundamentals'], 'Scheduled')
 
     def test_corrupted_status_json_recovery(self):
@@ -193,10 +191,37 @@ class TestLibFiles(unittest.TestCase):
         self.assertFalse(ran_again)
         self.assertEqual(calls["count"], 2)
 
-        # Midnight reset preserves dynamic custom_alert_job key and resets it to Scheduled
+        # Untracked custom tasks (track_status=False) do not pollute status.json['cron_status']
+        untracked_calls = {"count": 0}
+        ran_untracked = run_daily(
+            "untracked_alert",
+            after="04:00",
+            now_time_str="08:25",
+            fn=lambda: untracked_calls.__setitem__("count", untracked_calls["count"] + 1),
+            background=False,
+            base_path=self.test_path,
+            track_status=False,
+        )
+        self.assertTrue(ran_untracked)
+        self.assertFalse(
+            run_daily(
+                "untracked_alert",
+                after="04:00",
+                now_time_str="08:30",
+                fn=lambda: untracked_calls.__setitem__("count", untracked_calls["count"] + 1),
+                background=False,
+                base_path=self.test_path,
+                track_status=False,
+            )
+        )
+        self.assertEqual(untracked_calls["count"], 1)
+        res_untracked = json.loads(self.status_file.read_text())
+        self.assertNotIn("untracked_alert", res_untracked.get("cron_status", {}))
+
+        # Midnight reset restores DEFAULT_CRON_STATUS and drops non-highlight keys
         reset_daily_status(base_path=self.test_path)
         res_after_reset = json.loads(self.status_file.read_text())
-        self.assertEqual(res_after_reset["cron_status"]["custom_alert_job"], "Scheduled")
+        self.assertEqual(set(res_after_reset["cron_status"].keys()), set(DEFAULT_CRON_STATUS.keys()))
 
     @patch("logic.lib_notifications.send_ntfy_notification")
     def test_ntfy_cooldown_and_recovery(self, mock_send):

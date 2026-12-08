@@ -36,7 +36,6 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.test_dir = Path(tempfile.mkdtemp())
 
         self.orig_data_path = DataManager.data_path
-        self.orig_current_path = DataManager.current_path
         self.orig_staging_path = DataManager.staging_path
         self.orig_months_path = DataManager.months_path
         self.orig_historic_daily_path = DataManager.historic_daily_path
@@ -46,7 +45,6 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.orig_um_dict = UM.universe_dict.copy()
 
         DataManager.data_path = self.test_dir / 'data'
-        DataManager.current_path = DataManager.data_path / 'current'
         DataManager.staging_path = DataManager.data_path / 'staging'
         DataManager.months_path = DataManager.data_path / 'months'
         DataManager.historic_daily_path = DataManager.data_path / 'historic_daily'
@@ -62,6 +60,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.update_status_patcher = patch("logic.lib_files.update_status")
         self.mock_update_status = self.update_status_patcher.start()
 
+        DataManager.ensure_dirs()
         self.dm = DataManager()
         self.cat = DataReader(DataManager.data_path)
 
@@ -70,7 +69,6 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.update_status_patcher.stop()
 
         DataManager.data_path = self.orig_data_path
-        DataManager.current_path = self.orig_current_path
         DataManager.staging_path = self.orig_staging_path
         DataManager.months_path = self.orig_months_path
         DataManager.historic_daily_path = self.orig_historic_daily_path
@@ -91,7 +89,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertTrue((DataManager.data_path / 'reference').exists())
         self.assertTrue(DataManager.log_path.exists())
         self.assertEqual(len(DataManager.quote_fields), 36)
-        self.assertEqual(len(DataManager.fundamental_fields), 77)
+        self.assertEqual(len(DataManager.fundamental_fields), 78)
         self.assertIn('reference.isHardToBorrow', DataManager.extra_quote_fields)
         self.assertIn('fundamental.sharesOutstanding', DataManager.extra_fundamental_fields)
 
@@ -553,6 +551,25 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
             self.cat.available_idents(asset_type="crypto")
         with self.assertRaises(ValueError):
             self.cat.panel(["quote.mark"], asset_type="bonds")
+
+        # XNYS calendar RTH filtering: excludes Thanksgiving holiday (2026-11-26) & caps Black Friday half-day (2026-11-27) at 13:00
+        for d_str in ("2026-11-26", "2026-11-27"):
+            for t_str in ("10:00", "13:00", "14:00"):
+                mock_raw.return_value = (pl.DataFrame([{"ident": "AAPL", "quote.mark": 220.0}]), [])
+                DataManager.save_qVar_data(d_str, t_str)
+
+        q_nov = self.cat.quotes(idents="AAPL", start="2026-11-26", end="2026-11-27", rth=True)
+        nov_pairs = [(d.strftime("%Y-%m-%d"), t) for d, t in zip(q_nov["day"].to_list(), q_nov["time"].to_list())]
+        self.assertEqual(nov_pairs, [("2026-11-27", "10:00"), ("2026-11-27", "13:00")])
+
+        # panel(..., adjust='split') works uniformly alongside bool adjust
+        p_split = self.cat.panel(["quote.mark"], start="2026-08-14", end="2026-08-14", idents=["AAPL"], adjust="split")
+        self.assertEqual(p_split.shape[1], 1)
+
+        # month_needs_compaction detects uncompacted staging/daily and clears once compacted
+        self.assertTrue(DataManager.month_needs_compaction(2026, 8))
+        DataManager.compact_month(month=8, year=2026, overwrite_existing=True)
+        self.assertFalse(DataManager.month_needs_compaction(2026, 8))
 
 
 if __name__ == "__main__":

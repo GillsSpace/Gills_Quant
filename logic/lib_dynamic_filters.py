@@ -10,133 +10,98 @@ universe screening across daily and intraday market resolutions.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Callable, Literal, Sequence
+
 import numpy as np
-import polars as pl
 
 
 class FieldExpr:
     """
     Represents a variable or mathematical expression on a variable for universe filtering.
-    
-    Supports arithmetic expressions, temporal lag specifications, rolling transforms,
-    and comparison operators that produce atomic Rule nodes.
 
-    ### Examples
-    ```python
-    from logic.lib_dynamic_filters import F
-
-    # 1. Simple price and volume expressions
-    close_rule = F('quote.closePrice') >= 5.0
-    vol_rule = F('fundamental.avg10DaysVolume') >= 500_000
-
-    # 2. Arithmetic expressions (e.g. bid-ask spread or dollar volume)
-    spread_rule = (F('quote.askPrice') - F('quote.bidPrice')) <= 0.08
-    dollar_vol = F('quote.closePrice') * F('fundamental.avg10DaysVolume')
-
-    # 3. Rolling transforms (5-day return and 20-day moving average)
-    mom_rule = F('quote.closePrice').pct_change(window=5) >= 0.02
-    sma_rule = F('quote.closePrice') >= F('quote.closePrice').rolling_mean(window=20)
-
-    # 4. Range membership
-    pe_range = F('fundamental.peRatio').is_between(5.0, 30.0)
-    ```
+    Supports arithmetic expressions (`+`, `-`, `*`, `/`), temporal lag specifications,
+    rolling transforms, and comparison operators against scalars or other `FieldExpr` nodes.
     """
 
     def __init__(
         self,
         name: str,
-        lag: Optional[str] = None,
-        transform: Optional[str] = None,
+        lag: str | None = None,
+        transform: str | None = None,
         window: int = 1,
+        op: str | None = None,
+        left: FieldExpr | float | int | None = None,
+        right: FieldExpr | float | int | None = None,
     ):
-        """
-        Initializes a field expression.
-
-        Parameters:
-        - `name` (`str`): Target coordinate variable name (e.g. `'quote.closePrice'`, `'fundamental.avg10DaysVolume'`)
-          or arithmetic expression string.
-        - `lag` (`str`, optional): Temporal lag resolution (e.g. `'0d'`, `'1d'`, `'5m'`, `'15m'`). If `None`, inherits
-          the default lag from the active builder mode (`daily` vs `intraday`).
-        - `transform` (`str`, optional): Rolling transform operator (`'pct_change'` or `'rolling_mean'`).
-        - `window` (`int`): Period lookback count for the rolling transform (e.g. `5` for 5-period return). Defaults to `1`.
-        """
         self.name = name
         self.lag = lag
         self.transform = transform
         self.window = window
+        self.op = op
+        self.left = left
+        self.right = right
 
-    def __ge__(self, val: Union[float, int]) -> Rule:
-        """Constructs a greater-than-or-equal-to Rule (>= val)."""
-        return Rule(self, ">=", float(val))
+    def _cmp(self, op: str, val: Any) -> Rule:
+        if isinstance(val, (FieldExpr, bool, str, list, tuple)):
+            return Rule(self, op, val)
+        if isinstance(val, (int, float, np.number)):
+            return Rule(self, op, float(val))
+        return Rule(self, op, val)
 
-    def __le__(self, val: Union[float, int]) -> Rule:
-        """Constructs a less-than-or-equal-to Rule (<= val)."""
-        return Rule(self, "<=", float(val))
+    def __ge__(self, val: Any) -> Rule:
+        return self._cmp(">=", val)
 
-    def __gt__(self, val: Union[float, int]) -> Rule:
-        """Constructs a strictly-greater-than Rule (> val)."""
-        return Rule(self, ">", float(val))
+    def __le__(self, val: Any) -> Rule:
+        return self._cmp("<=", val)
 
-    def __lt__(self, val: Union[float, int]) -> Rule:
-        """Constructs a strictly-less-than Rule (< val)."""
-        return Rule(self, "<", float(val))
+    def __gt__(self, val: Any) -> Rule:
+        return self._cmp(">", val)
 
-    def __eq__(self, val: Any) -> Rule:
-        """Constructs an equality Rule (== val)."""
-        return Rule(self, "==", val)
+    def __lt__(self, val: Any) -> Rule:
+        return self._cmp("<", val)
 
-    def __sub__(self, other: Union[FieldExpr, str, float, int]) -> FieldExpr:
-        """Constructs a difference expression (e.g. `F('quote.askPrice') - F('quote.bidPrice')`)."""
-        other_name = other.name if isinstance(other, FieldExpr) else str(other)
-        return FieldExpr(f"{self.name} - {other_name}", lag=self.lag, transform=self.transform, window=self.window)
+    def __eq__(self, val: Any) -> Rule:  # type: ignore[override]
+        return self._cmp("==", val)
 
-    def __add__(self, other: Union[FieldExpr, str, float, int]) -> FieldExpr:
-        """Constructs an addition expression."""
-        other_name = other.name if isinstance(other, FieldExpr) else str(other)
-        return FieldExpr(f"{self.name} + {other_name}", lag=self.lag, transform=self.transform, window=self.window)
+    def __ne__(self, val: Any) -> Rule:  # type: ignore[override]
+        return self._cmp("!=", val)
 
-    def __mul__(self, other: Union[FieldExpr, str, float, int]) -> FieldExpr:
-        """Constructs a multiplication expression (e.g. `F('quote.closePrice') * F('fundamental.avg10DaysVolume')`)."""
-        other_name = other.name if isinstance(other, FieldExpr) else str(other)
-        return FieldExpr(f"{self.name} * {other_name}", lag=self.lag, transform=self.transform, window=self.window)
+    def _binop(self, op: str, other: FieldExpr | str | float | int) -> FieldExpr:
+        rhs = FieldExpr(other) if isinstance(other, str) else other
+        rhs_label = rhs.name if isinstance(rhs, FieldExpr) else str(rhs)
+        lhs_label = f"({self.name})" if self.op else self.name
+        rhs_str = f"({rhs_label})" if isinstance(rhs, FieldExpr) and rhs.op else rhs_label
+        return FieldExpr(f"{lhs_label} {op} {rhs_str}", op=op, left=self, right=rhs)
+
+    def __sub__(self, other: FieldExpr | str | float | int) -> FieldExpr:
+        return self._binop("-", other)
+
+    def __add__(self, other: FieldExpr | str | float | int) -> FieldExpr:
+        return self._binop("+", other)
+
+    def __mul__(self, other: FieldExpr | str | float | int) -> FieldExpr:
+        return self._binop("*", other)
+
+    def __truediv__(self, other: FieldExpr | str | float | int) -> FieldExpr:
+        return self._binop("/", other)
 
     def is_between(self, low: float, high: float) -> Rule:
-        """
-        Constructs a range bounded Rule evaluating whether values fall within `[low, high]` inclusive.
-
-        Parameters:
-        - `low` (`float`): Minimum inclusive threshold.
-        - `high` (`float`): Maximum inclusive threshold.
-
-        Returns:
-        - `Rule`: Rule instance representing range membership.
-        """
+        """Constructs a range bounded Rule evaluating whether values fall within `[low, high]` inclusive."""
         return Rule(self, "between", (float(low), float(high)))
 
     def pct_change(self, window: int = 1) -> FieldExpr:
-        """
-        Applies percentage change calculation over N periods: `(X[t] - X[t-N]) / X[t-N]`.
-
-        Parameters:
-        - `window` (`int`): Number of historical periods over which to compute percentage change. Defaults to `1`.
-
-        Returns:
-        - `FieldExpr`: New `FieldExpr` configured with percentage change metadata.
-        """
-        return FieldExpr(self.name, lag=self.lag, transform="pct_change", window=window)
+        """Applies percentage change calculation over N periods: `(X[t] - X[t-N]) / X[t-N]`."""
+        return FieldExpr(
+            self.name, lag=self.lag, transform="pct_change", window=window,
+            op=self.op, left=self.left, right=self.right,
+        )
 
     def rolling_mean(self, window: int = 5) -> FieldExpr:
-        """
-        Applies rolling moving average calculation over N periods: `mean(X[t-N+1 : t+1])`.
-
-        Parameters:
-        - `window` (`int`): Number of historical periods for the rolling average. Defaults to `5`.
-
-        Returns:
-        - `FieldExpr`: New `FieldExpr` configured with rolling mean metadata.
-        """
-        return FieldExpr(self.name, lag=self.lag, transform="rolling_mean", window=window)
+        """Applies rolling moving average calculation over N periods: `mean(X[t-N+1 : t+1])`."""
+        return FieldExpr(
+            self.name, lag=self.lag, transform="rolling_mean", window=window,
+            op=self.op, left=self.left, right=self.right,
+        )
 
     def __repr__(self) -> str:
         s = self.name
@@ -152,37 +117,31 @@ F = FieldExpr
 
 
 class Rule:
-    """
-    Represents an atomic conditional rule compiled into vectorized boolean universe masks.
-    """
+    """Represents an atomic conditional rule compiled into vectorized boolean universe masks."""
 
     def __init__(self, field: FieldExpr, op: str, val: Any):
-        """
-        Initializes an atomic conditional rule.
-
-        Parameters:
-        - `field` (`FieldExpr`): The underlying FieldExpr containing variable name, lag, and transforms.
-        - `op` (`str`): Comparison operator (`'>='`, `'<='`, `'>'`, `'<'`, `'=='`, `'between'`).
-        - `val` (`Any`): Numeric threshold, range tuple, or categorical value.
-        """
         self.field = field
         self.op = op
         self.val = val
 
-    def to_dict(self) -> Dict[str, Any]:
-        """
-        Serializes the rule to a JSON-compatible dictionary AST schema.
-
-        Returns:
-        - `dict`: Dictionary containing `'var'`, `'lag'`, `'transform'`, `'window'`, `'op'`, and `'val'`.
-        """
+    def to_dict(self) -> dict[str, Any]:
+        val_ser = (
+            {
+                "expr": self.val.name,
+                "lag": self.val.lag,
+                "transform": self.val.transform,
+                "window": self.val.window,
+            }
+            if isinstance(self.val, FieldExpr)
+            else self.val
+        )
         return {
             "var": self.field.name,
             "lag": self.field.lag or "0d",
             "transform": self.field.transform,
             "window": self.field.window,
             "op": self.op,
-            "val": self.val,
+            "val": val_ser,
         }
 
     def __repr__(self) -> str:
@@ -192,23 +151,9 @@ class Rule:
 class UniverseMask:
     """
     High-performance boolean universe mask container.
-    
-    Stores pre-computed 2D `(Days x Symbols)` or 3D `(Days x Times x Symbols)` boolean arrays
-    for sub-microsecond $O(1)$ active universe slicing during quantitative backtesting.
 
-    ### Examples
-    ```python
-    # 1. Query active symbols on a specific trading day
-    active_tickers = mask.get_active_symbols("2026-08-15")
-
-    # 2. Get 1D boolean array aligned with symbols
-    bool_arr = mask.get_symbol_mask("2026-08-15")
-
-    # 3. Check membership via set
-    ident_set = mask.get_active_ident_set("2026-08-15")
-    if "AAPL" in ident_set:
-        pass
-    ```
+    Stores pre-computed 2D `(T x N)` (or legacy 3D `(Days x Times x N)`) boolean arrays
+    for sub-microsecond active universe slicing during quantitative backtesting.
     """
 
     def __init__(
@@ -216,24 +161,15 @@ class UniverseMask:
         days: Sequence[str],
         symbols: Sequence[str],
         mask: np.ndarray,
-        times: Optional[Sequence[str]] = None,
+        times: Sequence[str] | None = None,
     ):
-        """
-        Initializes a UniverseMask.
-
-        Parameters:
-        - `days` (`Sequence[str]`): Chronological list of date strings (`YYYY-MM-DD`) aligned along axis 0.
-        - `symbols` (`Sequence[str]`): List of ticker symbol strings aligned along the symbols axis.
-        - `mask` (`np.ndarray`): 2D `(T x N)` (or legacy 3D `(Days x Times x N)`) boolean NumPy array.
-        - `times` (`Sequence[str]`, optional): List of intraday time slot strings (`HH:MM`) aligned with axis 0 of a 2D intraday mask (or axis 1 of a 3D mask).
-        """
         self.days = [str(d)[:10] for d in days]
         self.symbols = np.array(symbols, dtype=object)
         self.times = [str(t) for t in times] if times is not None else None
         self.mask = np.asarray(mask, dtype=bool)
-        self._day_to_idx: Dict[str, int] = {}
-        self._day_to_rows: Dict[str, List[int]] = {}
-        self._dt_to_row: Dict[Tuple[str, str], int] = {}
+        self._day_to_idx: dict[str, int] = {}
+        self._day_to_rows: dict[str, list[int]] = {}
+        self._dt_to_row: dict[tuple[str, str], int] = {}
         for idx, d in enumerate(self.days):
             self._day_to_idx.setdefault(d, idx)
             self._day_to_rows.setdefault(d, []).append(idx)
@@ -241,13 +177,14 @@ class UniverseMask:
                 self._dt_to_row[(d, self.times[idx])] = idx
         self._time_to_idx = {t: i for i, t in enumerate(self.times)} if self.times else {}
 
-    def get_active_symbols(self, day_or_idx: Union[str, int], time: Optional[str] = None) -> List[str]:
-        """
-        Retrieves the list of active ticker symbols matching all filter criteria on a specific step, day, or (day, time).
-        """
+    @property
+    def idents(self) -> np.ndarray:
+        return self.symbols
+
+    def get_active_symbols(self, day_or_idx: str | int, time: str | None = None) -> list[str]:
         return self.symbols[self.get_symbol_mask(day_or_idx, time=time)].tolist()
 
-    def get_symbol_mask(self, day_or_idx: Union[str, int], time: Optional[str] = None) -> np.ndarray:
+    def get_symbol_mask(self, day_or_idx: str | int, time: str | None = None) -> np.ndarray:
         """
         Retrieves a 1D boolean mask array aligned with `self.symbols` indicating inclusion.
         """
@@ -276,8 +213,8 @@ class UniverseMask:
             return self.mask[d_idx, self._time_to_idx[time], :]
         return np.any(self.mask[d_idx, :, :], axis=0)
 
-    def get_active_ident_set(self, day_or_idx: Union[str, int], time: Optional[str] = None) -> Set[str]:
-        """Retrieves active symbols as a Python set for fast $O(1)$ membership testing."""
+    def get_active_ident_set(self, day_or_idx: str | int, time: str | None = None) -> set[str]:
+        """Retrieves active symbols as a Python set for fast membership testing."""
         return set(self.get_active_symbols(day_or_idx, time))
 
     def __repr__(self) -> str:
@@ -289,78 +226,31 @@ class UniverseMask:
 class DynamicFilter:
     """
     Fluent Builder and Rule Compiler for Dynamic Universe Selection.
-    
+
     Allows defining point-in-time daily and intraday rules, top-N cross-sectional filters,
-    and custom filtering lambdas with automatic vectorized SIMD mask compilation.
-
-    ### Examples
-    ```python
-    from logic.DataReader import db
-    from logic.lib_dynamic_filters import DynamicFilter as DF, F
-
-    # 1. Build a multi-tier dynamic filter
-    filt = (
-        DF.daily()
-        .where(F('quote.closePrice') >= 5.0)
-        .where(F('fundamental.avg10DaysVolume') >= 500_000)
-        .where(F('fundamental.peRatio').is_between(5.0, 35.0))
-        .top_n(by=F('quote.closePrice') * F('fundamental.avg10DaysVolume'), n=50)
-        .intraday(lag='5m')
-        .where(F('quote.askPrice') - F('quote.bidPrice') <= 0.08)
-    )
-
-    # 2. Compile directly against a Panel
-    p = db.panel(['quote.mark', 'quote.askPrice', 'quote.bidPrice', 'quote.closePrice', 'fundamental.avg10DaysVolume', 'fundamental.peRatio'])
-    mask = filt.compile(p)
-    active_today = mask.get_active_symbols("2026-08-15")
-    ```
+    and custom filtering callables with vectorized NumPy mask compilation.
     """
 
     def __init__(self):
-        """Initializes an empty DynamicFilter builder with default daily mode."""
-        self.daily_rules: List[Rule] = []
-        self.intraday_rules: List[Rule] = []
+        self.daily_rules: list[Rule] = []
+        self.intraday_rules: list[Rule] = []
         self.intraday_lag: str = "5m"
         self._current_mode: Literal["daily", "intraday"] = "daily"
-        self.top_n_rule: Optional[Dict[str, Any]] = None
-        self.custom_callables: List[Callable] = []
+        self.top_n_rule: dict[str, Any] | None = None
+        self.custom_callables: list[Callable] = []
 
     @classmethod
     def daily(cls) -> DynamicFilter:
-        """
-        Entry point for building daily-level dynamic filter rules.
-
-        Returns:
-        - `DynamicFilter`: A new DynamicFilter builder instance configured in daily mode.
-        """
         inst = cls()
         inst._current_mode = "daily"
         return inst
 
     def intraday(self, lag: str = "5m") -> DynamicFilter:
-        """
-        Switches builder mode to intraday rules and sets the default intraday lag resolution.
-
-        Parameters:
-        - `lag` (`str`): Intraday bar lag resolution (e.g. `'5m'`, `'15m'`, `'30m'`). Defaults to `'5m'`.
-
-        Returns:
-        - `DynamicFilter`: The DynamicFilter builder instance (fluent chaining).
-        """
         self._current_mode = "intraday"
         self.intraday_lag = lag
         return self
 
     def where(self, rule: Rule) -> DynamicFilter:
-        """
-        Appends a conditional filtering rule to the active builder mode.
-
-        Parameters:
-        - `rule` (`Rule`): Rule node constructed via FieldExpr comparisons (e.g. `F('closePrice') >= 5.0`).
-
-        Returns:
-        - `DynamicFilter`: The DynamicFilter builder instance (fluent chaining).
-        """
         if self._current_mode == "intraday":
             if rule.field.lag is None:
                 rule.field.lag = self.intraday_lag
@@ -368,98 +258,68 @@ class DynamicFilter:
         else:
             if rule.field.lag is None:
                 rule.field.lag = "0d"
-            if rule.field.lag in ("5m", "10m", "15m", "30m", "1h", "4h"):
+            if re.fullmatch(r"\d+(m|h)", str(rule.field.lag).lower().strip()):
                 self.intraday_rules.append(rule)
             else:
                 self.daily_rules.append(rule)
         return self
 
-    def top_n(self, by: Union[FieldExpr, str], n: int) -> DynamicFilter:
-        """
-        Restricts the filtered universe to the top N symbols ranked cross-sectionally by a metric.
-
-        Parameters:
-        - `by` (`FieldExpr` or `str`): The ranking metric (e.g. `'dollar_volume'`,
-          `F('quote.closePrice') * F('fundamental.avg10DaysVolume')`).
-        - `n` (`int`): Number of top symbols to retain on each date.
-
-        Returns:
-        - `DynamicFilter`: The DynamicFilter builder instance (fluent chaining).
-        """
-        by_name = by.name if isinstance(by, FieldExpr) else str(by)
-        by_lag = (by.lag or "0d") if isinstance(by, FieldExpr) else "0d"
-        self.top_n_rule = {"by": by_name, "n": int(n), "lag": by_lag}
+    def top_n(self, by: FieldExpr | str, n: int) -> DynamicFilter:
+        by_expr = by if isinstance(by, FieldExpr) else FieldExpr(str(by))
+        self.top_n_rule = {
+            "by": by_expr.name,
+            "by_expr": by_expr,
+            "n": int(n),
+            "lag": by_expr.lag or "0d",
+        }
         return self
 
     def custom(self, fn: Callable) -> DynamicFilter:
-        """
-        Appends a custom user-defined filter callable.
-
-        Parameters:
-        - `fn` (`Callable`): Function receiving historical data slices and returning active symbol lists.
-
-        Returns:
-        - `DynamicFilter`: The DynamicFilter builder instance (fluent chaining).
-        """
+        """Appends a custom filter callable `fn(panel, current_mask) -> 2D bool ndarray`."""
         self.custom_callables.append(fn)
         return self
 
-    def to_dict(self) -> Dict[str, Any]:
-        """
-        Serializes all configured rules and ranking parameters to a dictionary AST schema.
-
-        Returns:
-        - `dict`: Dictionary containing `'daily'`, `'intraday'`, `'top_n'`, and `'intraday_lag'`.
-        """
+    def to_dict(self) -> dict[str, Any]:
+        top_n_ser = None
+        if self.top_n_rule is not None:
+            top_n_ser = {
+                "by": self.top_n_rule["by"],
+                "n": self.top_n_rule["n"],
+                "lag": self.top_n_rule.get("lag", "0d"),
+            }
         return {
             "daily": [r.to_dict() for r in self.daily_rules],
             "intraday": [r.to_dict() for r in self.intraday_rules],
-            "top_n": self.top_n_rule,
+            "top_n": top_n_ser,
             "intraday_lag": self.intraday_lag,
         }
 
     @classmethod
-    def from_dict(cls, d: Dict[str, Any]) -> DynamicFilter:
-        """
-        Reconstructs a DynamicFilter builder from a serialized dictionary AST.
-
-        Parameters:
-        - `d` (`dict`): Dictionary matching the schema exported by `.to_dict()`.
-
-        Returns:
-        - `DynamicFilter`: Reconstructed DynamicFilter instance.
-        """
+    def from_dict(cls, d: dict[str, Any]) -> DynamicFilter:
         df = cls()
-        for r in d.get("daily", []):
-            field = FieldExpr(
-                r["var"],
-                lag=r.get("lag", "0d"),
-                transform=r.get("transform"),
-                window=r.get("window", 1),
-            )
-            df.daily_rules.append(Rule(field, r["op"], r["val"]))
-        for r in d.get("intraday", []):
-            field = FieldExpr(
-                r["var"],
-                lag=r.get("lag", "5m"),
-                transform=r.get("transform"),
-                window=r.get("window", 1),
-            )
-            df.intraday_rules.append(Rule(field, r["op"], r["val"]))
+        for key, target in (("daily", df.daily_rules), ("intraday", df.intraday_rules)):
+            default_lag = "0d" if key == "daily" else "5m"
+            for r in d.get(key, []):
+                field = FieldExpr(
+                    r["var"],
+                    lag=r.get("lag", default_lag),
+                    transform=r.get("transform"),
+                    window=r.get("window", 1),
+                )
+                raw_val = r["val"]
+                if isinstance(raw_val, dict) and "expr" in raw_val:
+                    raw_val = FieldExpr(
+                        raw_val["expr"],
+                        lag=raw_val.get("lag"),
+                        transform=raw_val.get("transform"),
+                        window=raw_val.get("window", 1),
+                    )
+                target.append(Rule(field, r["op"], raw_val))
         df.top_n_rule = d.get("top_n")
         df.intraday_lag = d.get("intraday_lag", "5m")
         return df
 
     def compile(self, panel: Any) -> UniverseMask:
-        """
-        Compiles the filter rules into a vectorized UniverseMask against a `Panel`.
-
-        Parameters:
-        - `panel` (`Panel`): Target `Panel` providing `(T, N)` aligned matrices.
-
-        Returns:
-        - `UniverseMask`: Pre-computed UniverseMask containing a `(T, N)` boolean array.
-        """
         return compile_dynamic_filter(self, panel)
 
 
@@ -467,9 +327,11 @@ class DynamicFilter:
 DF = DynamicFilter
 
 
-def _eval_panel_expr(expr_name: str, panel: Any) -> Optional[np.ndarray]:
+def _eval_panel_expr(expr_name: str, panel: Any) -> np.ndarray | None:
     """Evaluates a variable name or simple binary arithmetic expression (`+`, `-`, `*`, `/`) against a Panel."""
     expr = str(expr_name).strip()
+    if expr.startswith("(") and expr.endswith(")"):
+        expr = expr[1:-1].strip()
     if expr in panel:
         return np.asarray(panel[expr], dtype=np.float64)
     if expr == "dollar_volume":
@@ -483,25 +345,130 @@ def _eval_panel_expr(expr_name: str, panel: Any) -> Optional[np.ndarray]:
             a = _eval_panel_expr(lhs, panel)
             b = _eval_panel_expr(rhs, panel)
             if a is not None and b is not None:
+                if op_sym == " / ":
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        return np.where(b != 0, a / b, np.nan)
                 return fn(a, b)
             return None
     return None
 
 
-def _shift_lag_1d(arr: np.ndarray, days: List[str], is_intraday: bool) -> np.ndarray:
-    """Applies a 1-day backward lag across either daily rows or intraday day boundaries."""
+def _shift_lag_1d(arr: np.ndarray, days: list[str], is_intraday: bool, n_days: int = 1) -> np.ndarray:
+    """Applies an N-day backward lag across either daily rows or intraday day boundaries."""
     out = np.full_like(arr, np.nan)
-    if arr.shape[0] <= 1:
-        return out
+    if arr.shape[0] <= 1 or n_days <= 0:
+        return arr if n_days == 0 else out
     if not is_intraday:
-        out[1:, :] = arr[:-1, :]
+        if arr.shape[0] > n_days:
+            out[n_days:, :] = arr[:-n_days, :]
         return out
-    prev_day_vals = np.full((1, arr.shape[1]), np.nan, dtype=np.float64)
+    day_end_vals: list[np.ndarray] = []
+    seen_days: list[str] = []
     for t in range(arr.shape[0]):
         if t > 0 and days[t] != days[t - 1]:
-            prev_day_vals = arr[t - 1 : t, :]
-        out[t, :] = prev_day_vals[0, :]
+            seen_days.append(days[t - 1])
+            day_end_vals.append(arr[t - 1, :])
+        if len(seen_days) >= n_days:
+            out[t, :] = day_end_vals[-n_days]
     return out
+
+
+def _infer_bar_minutes(days: list[str], times: list[str] | None) -> int:
+    if times is None or len(times) < 2:
+        return 5
+    for i in range(1, len(times)):
+        if days[i] == days[i - 1]:
+            try:
+                h1, m1 = map(int, times[i - 1][:5].split(":"))
+                h2, m2 = map(int, times[i][:5].split(":"))
+                diff = (h2 * 60 + m2) - (h1 * 60 + m1)
+                if diff > 0:
+                    return diff
+            except Exception:
+                pass
+    return 5
+
+
+def _apply_transform(arr: np.ndarray, transform: str | None, window: int) -> np.ndarray:
+    n_t = arr.shape[0]
+    w = int(window)
+    if transform == "pct_change":
+        out = np.full_like(arr, np.nan)
+        if n_t > w:
+            denom = np.where(arr[:-w, :] != 0, arr[:-w, :], np.nan)
+            out[w:, :] = (arr[w:, :] - arr[:-w, :]) / denom
+        return out
+    if transform == "rolling_mean":
+        out = np.full_like(arr, np.nan)
+        for t_i in range(max(0, w - 1), n_t):
+            with np.errstate(all="ignore"):
+                out[t_i, :] = np.nanmean(arr[t_i - w + 1 : t_i + 1, :], axis=0)
+        return out
+    return arr
+
+
+def _apply_lag(arr: np.ndarray, lag: str | None, days: list[str], is_intraday: bool, bar_minutes: int) -> np.ndarray:
+    if not lag or lag in ("0d", "0m"):
+        return arr
+    lag_s = str(lag).lower().strip()
+    if lag_s in ("1d", "1_day", "yesterday"):
+        return _shift_lag_1d(arr, days, is_intraday=is_intraday, n_days=1)
+    m_d = re.fullmatch(r"(\d+)d", lag_s)
+    if m_d:
+        return _shift_lag_1d(arr, days, is_intraday=is_intraday, n_days=int(m_d.group(1)))
+    m_i = re.fullmatch(r"(\d+)(m|h)", lag_s)
+    if m_i:
+        lag_mins = int(m_i.group(1)) * (60 if m_i.group(2) == "h" else 1)
+        bars_shift = max(1, round(lag_mins / max(1, bar_minutes)))
+        out = np.full_like(arr, np.nan)
+        if arr.shape[0] > bars_shift:
+            out[bars_shift:, :] = arr[:-bars_shift, :]
+        return out
+    return arr
+
+
+def _eval_field_expr(
+    expr: FieldExpr,
+    panel: Any,
+    days: list[str],
+    is_intraday: bool,
+    bar_minutes: int,
+) -> np.ndarray | None:
+    if expr.op is not None and expr.left is not None and expr.right is not None:
+        lhs = (
+            _eval_field_expr(expr.left, panel, days, is_intraday, bar_minutes)
+            if isinstance(expr.left, FieldExpr)
+            else float(expr.left)
+        )
+        rhs = (
+            _eval_field_expr(expr.right, panel, days, is_intraday, bar_minutes)
+            if isinstance(expr.right, FieldExpr)
+            else float(expr.right)
+        )
+        if lhs is None or rhs is None:
+            return None
+        if expr.op == "+":
+            raw = lhs + rhs
+        elif expr.op == "-":
+            raw = lhs - rhs
+        elif expr.op == "*":
+            raw = lhs * rhs
+        elif expr.op == "/":
+            with np.errstate(divide="ignore", invalid="ignore"):
+                raw = np.where(rhs != 0, lhs / rhs, np.nan)
+        else:
+            raw = None
+        if raw is None:
+            return None
+        base = np.asarray(raw, dtype=np.float64)
+    else:
+        found = _eval_panel_expr(expr.name, panel)
+        if found is None:
+            return None
+        base = found.copy()
+
+    transformed = _apply_transform(base, expr.transform, expr.window)
+    return _apply_lag(transformed, expr.lag, days, is_intraday=is_intraday, bar_minutes=bar_minutes)
 
 
 def _apply_op(mat: np.ndarray, op: str, val: Any) -> np.ndarray:
@@ -526,14 +493,10 @@ def _apply_op(mat: np.ndarray, op: str, val: Any) -> np.ndarray:
     return np.nan_to_num(m, nan=False).astype(bool)
 
 
-def compile_dynamic_filter(filt: Union[DynamicFilter, Dict[str, Any]], panel: Any) -> UniverseMask:
+def compile_dynamic_filter(filt: DynamicFilter | dict[str, Any], panel: Any) -> UniverseMask:
     """
     Compiles a DynamicFilter or dictionary AST into a vectorized 2D `(T, N)` boolean UniverseMask
     directly over a `Panel`.
-
-    Applies SIMD NumPy evaluations, handles `pct_change` and `rolling_mean` transforms,
-    enforces temporal lag shifts (`lag='1d'` or `1`-bar intraday lag), and evaluates
-    cross-sectional top-N rankings.
     """
     if isinstance(filt, dict):
         filt = DynamicFilter.from_dict(filt)
@@ -544,50 +507,38 @@ def compile_dynamic_filter(filt: Union[DynamicFilter, Dict[str, Any]], panel: An
     n_t = len(panel.ts)
     n_s = len(symbols)
     is_intraday = times is not None
+    bar_minutes = _infer_bar_minutes(days, times)
 
     if n_t == 0 or n_s == 0:
         return UniverseMask(days=days, symbols=symbols, mask=np.zeros((n_t, n_s), dtype=bool), times=times)
 
     mask_2d = np.ones((n_t, n_s), dtype=bool)
 
-    for rule in filt.daily_rules:
-        raw_matrix = _eval_panel_expr(rule.field.name, panel)
-        if raw_matrix is None:
+    for rule in (*filt.daily_rules, *filt.intraday_rules):
+        lhs_arr = _eval_field_expr(rule.field, panel, days, is_intraday=is_intraday, bar_minutes=bar_minutes)
+        if lhs_arr is None:
             continue
-        raw_matrix = raw_matrix.copy()
-
-        if rule.field.transform == "pct_change":
-            w = int(rule.field.window)
-            calc_matrix = np.full_like(raw_matrix, np.nan)
-            if n_t > w:
-                denom = np.where(raw_matrix[:-w, :] != 0, raw_matrix[:-w, :], np.nan)
-                calc_matrix[w:, :] = (raw_matrix[w:, :] - raw_matrix[:-w, :]) / denom
-        elif rule.field.transform == "rolling_mean":
-            w = int(rule.field.window)
-            calc_matrix = np.full_like(raw_matrix, np.nan)
-            for t_i in range(max(0, w - 1), n_t):
-                with np.errstate(all="ignore"):
-                    calc_matrix[t_i, :] = np.nanmean(raw_matrix[t_i - w + 1 : t_i + 1, :], axis=0)
+        if isinstance(rule.val, FieldExpr):
+            rhs_val = _eval_field_expr(rule.val, panel, days, is_intraday=is_intraday, bar_minutes=bar_minutes)
+            if rhs_val is None:
+                continue
         else:
-            calc_matrix = raw_matrix
-
-        if rule.field.lag in ("1d", "1_day", "yesterday"):
-            lagged_matrix = _shift_lag_1d(calc_matrix, days, is_intraday=is_intraday)
-        else:
-            lagged_matrix = calc_matrix
-
-        mask_2d &= _apply_op(lagged_matrix, rule.op, rule.val)
+            rhs_val = rule.val
+        mask_2d &= _apply_op(lhs_arr, rule.op, rhs_val)
 
     if filt.top_n_rule:
         n = int(filt.top_n_rule["n"])
-        by_var = filt.top_n_rule["by"]
-        metric_matrix = _eval_panel_expr(by_var, panel)
-        if metric_matrix is not None:
-            if filt.top_n_rule.get("lag") in ("1d", "1_day", "yesterday"):
-                lagged_metric = _shift_lag_1d(metric_matrix, days, is_intraday=is_intraday)
-            else:
-                lagged_metric = metric_matrix
-
+        by_expr = filt.top_n_rule.get("by_expr")
+        if isinstance(by_expr, FieldExpr):
+            lagged_metric = _eval_field_expr(by_expr, panel, days, is_intraday=is_intraday, bar_minutes=bar_minutes)
+        else:
+            metric_matrix = _eval_panel_expr(filt.top_n_rule["by"], panel)
+            lagged_metric = (
+                _apply_lag(metric_matrix, filt.top_n_rule.get("lag"), days, is_intraday=is_intraday, bar_minutes=bar_minutes)
+                if metric_matrix is not None
+                else None
+            )
+        if lagged_metric is not None:
             for t in range(n_t):
                 row = lagged_metric[t, :]
                 valid_idx = np.where(mask_2d[t, :] & ~np.isnan(row))[0]
@@ -596,13 +547,11 @@ def compile_dynamic_filter(filt: Union[DynamicFilter, Dict[str, Any]], panel: An
                     mask_2d[t, :] = False
                     mask_2d[t, sorted_valid[:n]] = True
 
-    for rule in filt.intraday_rules:
-        calc_arr = _eval_panel_expr(rule.field.name, panel)
-        if calc_arr is None:
-            continue
-        lagged_arr = np.full_like(calc_arr, np.nan)
-        if n_t > 1:
-            lagged_arr[1:, :] = calc_arr[:-1, :]
-        mask_2d &= _apply_op(lagged_arr, rule.op, rule.val)
+    for fn in filt.custom_callables:
+        custom_mask = fn(panel, mask_2d)
+        if custom_mask is not None:
+            custom_arr = np.asarray(custom_mask, dtype=bool)
+            if custom_arr.shape == mask_2d.shape:
+                mask_2d &= custom_arr
 
     return UniverseMask(days=days, symbols=symbols, mask=mask_2d, times=times)

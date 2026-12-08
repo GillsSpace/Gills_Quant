@@ -364,7 +364,7 @@ def _consolidate_bars_checkpoints(paths: dict[str, Path], ckpt_dir: Path) -> Non
         .unique(subset=['ident', 'day'], keep='last')
         .sort(['ident', 'day'])
     )
-    ps.atomic_write_parquet(merged, bars_out, row_group_size=250_000)
+    ps.safe_write_bars_1d(merged, bars_out, min_expected_rows=1)
 
 
 def main():

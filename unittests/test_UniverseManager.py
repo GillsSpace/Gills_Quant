@@ -28,11 +28,13 @@ class TestUniverseManager(unittest.TestCase):
 
         # Backup original class attributes
         self.orig_universe_folder_path = UniverseManager.universe_folder_path
+        self.orig_data_months_path = UniverseManager.data_months_path
         self.orig_log_base_path = UniverseManager.log_base_path
         self.orig_universe_dict = UniverseManager.universe_dict.copy()
 
         # Override paths to point to temporary directories
         UniverseManager.universe_folder_path = self.universe_dir
+        UniverseManager.data_months_path = self.test_dir / "data" / "months"
         UniverseManager.log_base_path = self.log_dir
 
         # Add a dummy universe dict entry for testing
@@ -49,6 +51,7 @@ class TestUniverseManager(unittest.TestCase):
 
         # Restore class attributes
         UniverseManager.universe_folder_path = self.orig_universe_folder_path
+        UniverseManager.data_months_path = self.orig_data_months_path
         UniverseManager.log_base_path = self.orig_log_base_path
         UniverseManager.universe_dict = self.orig_universe_dict
 

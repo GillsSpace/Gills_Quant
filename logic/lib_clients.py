@@ -13,7 +13,8 @@ import schwabdev as sd
 from alpaca.trading.client import TradingClient
 from alpaca.data.historical.corporate_actions import CorporateActionsClient
 
-from logic.lib_files import get_config
+from logic.lib_files import DEFAULT_CONFIG, get_config
+from logic.lib_time import now_et
 
 
 DEFAULT_TOKENS_DB = Path(__file__).resolve().parent.parent / 'secrets' / 'tokens.db'
@@ -26,6 +27,108 @@ class SchwabTokenUnavailableError(RuntimeError):
     """Raised when the Schwab refresh token is missing, unreadable, or expired."""
 
 
+def _load_keys(creds_file: str | Path | None = None) -> dict:
+    """Loads API credentials JSON from `secrets/keys.json` (or an explicit path)."""
+    c_path = Path(creds_file) if creds_file is not None else DEFAULT_KEYS_FILE
+    with open(c_path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def _parse_utc_iso(val: str | None) -> datetime | None:
+    if not val:
+        return None
+    try:
+        dt = datetime.fromisoformat(val)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+    except Exception:
+        return None
+
+
+def _read_schwab_token_row(tokens_db: str | Path | None = None) -> dict:
+    """
+    Single read-only SQLite reader for `secrets/tokens.db`.
+    Returns parsed access/refresh token metadata without ever triggering interactive auth.
+    """
+    db_path = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
+    if not db_path.exists():
+        return {"exists": False, "db_path": db_path, "error_kind": "missing", "error": f"Token database not found at {db_path}"}
+
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        row = conn.execute(
+            "SELECT access_token_issued, refresh_token_issued, access_token, refresh_token, expires_in FROM schwabdev LIMIT 1"
+        ).fetchone()
+    except Exception as e:
+        return {"exists": True, "db_path": db_path, "error_kind": "read_error", "error": str(e)}
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    if not row or not row[3] or not row[1]:
+        return {"exists": True, "db_path": db_path, "error_kind": "empty", "error": "No Schwab refresh token stored in database"}
+
+    at_issued_str, rt_issued_str, at_val, rt_val, expires_in = row
+    rt_issued = _parse_utc_iso(rt_issued_str)
+    if rt_issued is None:
+        return {
+            "exists": True,
+            "db_path": db_path,
+            "error_kind": "invalid_timestamp",
+            "error": f"Invalid refresh_token_issued timestamp ({rt_issued_str})",
+            "refresh_token_issued": rt_issued_str,
+        }
+
+    now = datetime.now(timezone.utc)
+    at_issued = _parse_utc_iso(at_issued_str)
+    at_lifetime = int(expires_in) if expires_in else 1800
+    at_remaining_sec = max(0, int(at_lifetime - (now - at_issued).total_seconds())) if at_issued else 0
+    rt_raw_sec = ((rt_issued + timedelta(seconds=SCHWAB_REFRESH_TOKEN_LIFETIME_SECONDS)) - now).total_seconds()
+
+    return {
+        "exists": True,
+        "db_path": db_path,
+        "error_kind": None,
+        "error": None,
+        "access_token_issued": at_issued_str,
+        "refresh_token_issued": rt_issued_str,
+        "access_token": at_val,
+        "refresh_token": rt_val,
+        "at_remaining_sec": at_remaining_sec,
+        "at_valid": at_remaining_sec > 60,
+        "rt_raw_sec": rt_raw_sec,
+        "rt_remaining_sec": max(0, int(rt_raw_sec)),
+        "rt_valid": rt_raw_sec >= SCHWAB_REFRESH_THRESHOLD_SECONDS,
+    }
+
+
+def _format_rt_expiry_display(info: dict) -> str:
+    if not info.get("exists"):
+        return "Refresh token unavailable (tokens.db missing)"
+    err_kind = info.get("error_kind")
+    if err_kind == "read_error":
+        return "Refresh token status unreadable"
+    if err_kind == "empty":
+        return "Refresh token not found in database"
+    if err_kind == "invalid_timestamp":
+        return "Refresh token timestamp invalid"
+
+    rt_raw_sec = float(info.get("rt_raw_sec") or 0.0)
+    if rt_raw_sec <= 0:
+        return "Refresh token expired — re-authentication required"
+
+    total_sec = int(rt_raw_sec)
+    days, rem = divmod(total_sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, _ = divmod(rem, 60)
+    if days > 0:
+        return f"Refresh token expires in: {days}d {hours}h {minutes}m"
+    return f"Refresh token expires in: {hours}h {minutes}m"
+
+
 def check_schwab_refresh_token(
     tokens_db: str | Path | None = None,
     min_remaining_seconds: int = SCHWAB_REFRESH_THRESHOLD_SECONDS,
@@ -34,39 +137,14 @@ def check_schwab_refresh_token(
     Checks secrets/tokens.db in read-only mode to verify a usable Schwab refresh token exists
     before invoking schwabdev (which otherwise prompts interactively via input()).
     """
-    db_path = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
-    if not db_path.exists():
-        return False, f"Token database not found at {db_path}"
+    info = _read_schwab_token_row(tokens_db)
+    if not info.get("exists") or info.get("error_kind"):
+        if info.get("error_kind") == "read_error":
+            return False, f"Failed to read token database: {info['error']}"
+        return False, str(info.get("error") or "No Schwab refresh token stored in database")
 
-    conn = None
-    try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        row = conn.execute(
-            "SELECT refresh_token, refresh_token_issued FROM schwabdev LIMIT 1"
-        ).fetchone()
-    except Exception as e:
-        return False, f"Failed to read token database: {e}"
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-    if not row or not row[0] or not row[1]:
-        return False, "No Schwab refresh token stored in database"
-
-    _, rt_issued_str = row
-    try:
-        rt_issued = datetime.fromisoformat(rt_issued_str)
-        if rt_issued.tzinfo is None:
-            rt_issued = rt_issued.replace(tzinfo=timezone.utc)
-    except Exception as e:
-        return False, f"Invalid refresh_token_issued timestamp ({rt_issued_str}): {e}"
-
-    expires_at = rt_issued + timedelta(seconds=SCHWAB_REFRESH_TOKEN_LIFETIME_SECONDS)
-    remaining_seconds = (expires_at - datetime.now(timezone.utc)).total_seconds()
-
+    remaining_seconds = float(info["rt_raw_sec"])
+    rt_issued_str = info["refresh_token_issued"]
     if remaining_seconds <= 0:
         return False, f"Schwab refresh token expired (issued {rt_issued_str})"
     if remaining_seconds < min_remaining_seconds:
@@ -83,45 +161,7 @@ def get_schwab_refresh_token_expiry_display(tokens_db: str | Path | None = None)
     Read-only helper for dashboard display of Schwab refresh token expiration countdown.
     Never opens a write transaction or interactive auth flow on secrets/tokens.db.
     """
-    db_path = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
-    if not db_path.exists():
-        return "Refresh token unavailable (tokens.db missing)"
-
-    conn = None
-    try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        row = conn.execute(
-            "SELECT refresh_token_issued FROM schwabdev LIMIT 1"
-        ).fetchone()
-    except Exception:
-        return "Refresh token status unreadable"
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-    if not row or not row[0]:
-        return "Refresh token not found in database"
-
-    try:
-        rt_issued = datetime.fromisoformat(row[0])
-        if rt_issued.tzinfo is None:
-            rt_issued = rt_issued.replace(tzinfo=timezone.utc)
-    except Exception:
-        return "Refresh token timestamp invalid"
-
-    rt_delta = (rt_issued + timedelta(seconds=SCHWAB_REFRESH_TOKEN_LIFETIME_SECONDS)) - datetime.now(timezone.utc)
-    if rt_delta.total_seconds() <= 0:
-        return "Refresh token expired — re-authentication required"
-
-    days = rt_delta.days
-    hours, remainder = divmod(rt_delta.seconds, 3600)
-    minutes, _ = divmod(remainder, 60)
-    if days > 0:
-        return f"Refresh token expires in: {days}d {hours}h {minutes}m"
-    return f"Refresh token expires in: {hours}h {minutes}m"
+    return _format_rt_expiry_display(_read_schwab_token_row(tokens_db))
 
 
 def create_client_schwab():
@@ -129,15 +169,13 @@ def create_client_schwab():
     Creates and returns a Schwab client using schwabdev library.
     Raises SchwabTokenUnavailableError instead of blocking on interactive auth if token is missing/expired.
     """
-    creds_file = Path(__file__).resolve().parent.parent / 'secrets' / 'keys.json'
     tokens_db = DEFAULT_TOKENS_DB
 
     token_ok, reason = check_schwab_refresh_token(tokens_db)
     if not token_ok:
         raise SchwabTokenUnavailableError(reason)
 
-    with open(creds_file, 'r') as f:
-        keys = json.load(f)
+    keys = _load_keys()
 
     def _reject_interactive_auth(_auth_url):
         raise SchwabTokenUnavailableError("Interactive Schwab re-authentication required")
@@ -154,9 +192,7 @@ def create_client_alpaca_trading(paper: bool = True) -> TradingClient:
     """
     Creates and returns an Alpaca TradingClient using credentials from secrets/keys.json.
     """
-    creds_file = Path(__file__).resolve().parent.parent / 'secrets' / 'keys.json'
-    with open(creds_file, 'r') as f:
-        keys = json.load(f)
+    keys = _load_keys()
 
     return TradingClient(
         keys['alpaca']['key'],
@@ -168,9 +204,7 @@ def create_client_alpaca_corporate_actions() -> CorporateActionsClient:
     """
     Creates and returns an Alpaca CorporateActionsClient using credentials from secrets/keys.json.
     """
-    creds_file = Path(__file__).resolve().parent.parent / 'secrets' / 'keys.json'
-    with open(creds_file, 'r') as f:
-        keys = json.load(f)
+    keys = _load_keys()
 
     return CorporateActionsClient(
         keys['alpaca']['key'],
@@ -221,7 +255,7 @@ def ping_alpaca_client():
 def ping_edgar_client():
     st = time.time()
     try:
-        ua = get_config().get('sec_user_agent') or 'GillsQuant Research/2.0 (contact@gillsquant.local)'
+        ua = get_config().get('sec_user_agent') or DEFAULT_CONFIG['sec_user_agent']
         headers = {'User-Agent': ua}
         url = 'https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=10-Q&count=10&output=atom'
         req = urllib.request.Request(url, headers=headers)
@@ -242,60 +276,34 @@ def get_schwab_token_status(tokens_db: str | Path | None = None) -> dict:
     Read-only inspection of `secrets/tokens.db` returning detailed access & refresh token countdowns
     for both the `/settings` laptop dashboard and the `:8001` mobile PWA.
     """
-    db_path = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
-    if not db_path.exists():
+    info = _read_schwab_token_row(tokens_db)
+    db_path = info["db_path"]
+    if not info.get("exists"):
         return {"exists": False, "valid": False, "message": f"tokens.db not found at {db_path}"}
-
-    conn = None
-    try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        row = conn.execute(
-            "SELECT access_token_issued, refresh_token_issued, access_token, refresh_token, expires_in FROM schwabdev LIMIT 1"
-        ).fetchone()
-    except Exception as e:
-        return {"exists": True, "valid": False, "error": str(e)}
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-    if not row:
+    err_kind = info.get("error_kind")
+    if err_kind == "read_error":
+        return {"exists": True, "valid": False, "error": info["error"]}
+    if err_kind == "empty":
         return {"exists": True, "valid": False, "message": "No tokens stored in database"}
+    if err_kind == "invalid_timestamp":
+        return {"exists": True, "valid": False, "message": info["error"]}
 
-    at_issued_str, rt_issued_str, at_val, rt_val, expires_in = row
-    now = datetime.now(timezone.utc)
-
-    def _parse_iso(val):
-        if not val:
-            return None
-        try:
-            dt = datetime.fromisoformat(val)
-            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
-        except Exception:
-            return None
-
-    at_issued = _parse_iso(at_issued_str)
-    rt_issued = _parse_iso(rt_issued_str)
-    at_lifetime = int(expires_in) if expires_in else 1800
-
-    at_expires_in_sec = max(0, int(at_lifetime - (now - at_issued).total_seconds())) if at_issued else 0
-    at_valid = at_expires_in_sec > 60
-
-    rt_expires_in_sec = max(0, int(SCHWAB_REFRESH_TOKEN_LIFETIME_SECONDS - (now - rt_issued).total_seconds())) if rt_issued else 0
-    rt_valid = rt_expires_in_sec > SCHWAB_REFRESH_THRESHOLD_SECONDS
+    at_val = info["access_token"]
+    rt_val = info["refresh_token"]
+    at_valid = bool(info["at_valid"])
+    rt_valid = bool(info["rt_valid"])
 
     return {
         "exists": True,
         "valid": bool(at_valid and rt_valid),
-        "access_token_issued": at_issued_str,
-        "refresh_token_issued": rt_issued_str,
-        "access_token_valid": bool(at_valid),
-        "access_token_expires_in": at_expires_in_sec,
-        "refresh_token_valid": bool(rt_valid),
-        "refresh_token_expires_in": rt_expires_in_sec,
-        "display": get_schwab_refresh_token_expiry_display(db_path),
+        "access_token_issued": info["access_token_issued"],
+        "refresh_token_issued": info["refresh_token_issued"],
+        "access_token_valid": at_valid,
+        "access_token_expires_in": info["at_remaining_sec"],
+        "refresh_token_valid": rt_valid,
+        "refresh_token_expires_in": info["rt_remaining_sec"],
+        "refresh_token_raw_expires_in": int(info["rt_raw_sec"]),
+        "display": _format_rt_expiry_display(info),
         "access_token_preview": f"{at_val[:6]}...{at_val[-4:]}" if at_val and len(at_val) > 12 else "N/A",
         "refresh_token_preview": f"{rt_val[:6]}...{rt_val[-4:]}" if rt_val and len(rt_val) > 12 else "N/A",
     }
@@ -303,9 +311,7 @@ def get_schwab_token_status(tokens_db: str | Path | None = None) -> dict:
 
 def get_schwab_auth_url(callback_url: str = "https://127.0.0.1", creds_file: str | Path | None = None) -> dict:
     """Generates the official Schwab OAuth2 login URL for laptop `/settings` or mobile PWA."""
-    c_path = Path(creds_file) if creds_file is not None else DEFAULT_KEYS_FILE
-    with open(c_path, 'r', encoding='utf-8') as f:
-        keys = json.load(f)
+    keys = _load_keys(creds_file)
     app_key = keys['schwab']['app_key']
     url = f"https://api.schwabapi.com/v1/oauth/authorize?client_id={app_key}&redirect_uri={urllib.parse.quote(callback_url, safe='')}"
     return {"auth_url": url, "callback_url": callback_url}
@@ -396,9 +402,7 @@ def refresh_schwab_tokens(
     against an isolated temporary SQLite copy, then atomically installs it into `secrets/tokens.db`.
     """
     target = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
-    c_path = Path(creds_file) if creds_file is not None else DEFAULT_KEYS_FILE
-    with open(c_path, 'r', encoding='utf-8') as f:
-        keys = json.load(f)
+    keys = _load_keys(creds_file)
     app_key = keys['schwab']['app_key']
     app_secret = keys['schwab']['app_secret']
 
@@ -458,18 +462,17 @@ def ping_all_api_clients():
         'schwab': ping_schwab_client(),
         'alpaca': ping_alpaca_client(),
         'edgar': ping_edgar_client(),
-        'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        'timestamp': now_et().strftime("%Y-%m-%d %H:%M:%S")
     }
 
 
 def get_polygon_api_key(creds_file: str | Path | None = None) -> str | None:
     """Returns the Polygon / Massive API key from secrets/keys.json if configured."""
-    path = Path(creds_file) if creds_file is not None else (Path(__file__).resolve().parent.parent / 'secrets' / 'keys.json')
+    path = Path(creds_file) if creds_file is not None else DEFAULT_KEYS_FILE
     if not path.exists():
         return None
     try:
-        with open(path, 'r') as f:
-            keys = json.load(f)
+        keys = _load_keys(path)
         return keys.get('polygon_key') or keys.get('massive_key') or None
     except Exception:
         return None

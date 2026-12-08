@@ -23,4 +23,5 @@ strats/
 
 # Files
 status.json
+.status.lock
 GEMINI.md
