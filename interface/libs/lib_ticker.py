@@ -1,16 +1,16 @@
 import math
-from datetime import timedelta
+from datetime import date, timedelta
 
 import polars as pl
 
 from logic.DataManager import DataManager
 from logic.DataReader import DataReader
-from logic.lib_time import now_et
 
 
-def _count_5m_days_for_symbol(cat: DataReader, symbol_str: str) -> int:
-    """Counts distinct 5m trading/calendar days containing non-null `quote.mark` for `symbol_str`."""
-    days_set: set = set()
+def _get_5m_day_coverage(cat: DataReader, symbol_str: str) -> tuple[int, date | None, date | None]:
+    """Returns `(total_days, max_day, max_rth_day)` with non-null positive `quote.mark` for `symbol_str`."""
+    days_set: set[date] = set()
+    rth_days_set: set[date] = set()
     scan_opts = pl.ScanCastOptions(
         datetime_cast=['millisecond-upcast', 'microsecond-downcast', 'nanosecond-downcast']
     )
@@ -26,14 +26,53 @@ def _count_5m_days_for_symbol(cat: DataReader, symbol_str: str) -> int:
             schema_names = set(lf.collect_schema().names())
             if 'ident' not in schema_names or 'day' not in schema_names or 'quote.mark' not in schema_names:
                 continue
-            lf = lf.filter((pl.col('ident') == symbol_str) & pl.col('quote.mark').is_not_null())
+            lf = lf.filter(
+                (pl.col('ident') == symbol_str)
+                & pl.col('quote.mark').is_not_null()
+                & (pl.col('quote.mark') > 0)
+            )
             if excl:
                 lf = lf.filter(~pl.col('day').is_in(list(excl)))
             sub_days = lf.select('day').unique().collect()['day'].to_list()
             days_set.update(d for d in sub_days if d is not None)
+            if 'time' in schema_names:
+                sub_rth = (
+                    lf.filter(
+                        (pl.col('time') >= '09:30')
+                        & (pl.col('time') <= '16:00')
+                        & (pl.col('day').dt.weekday() <= 5)
+                    )
+                    .select('day')
+                    .unique()
+                    .collect()['day']
+                    .to_list()
+                )
+                rth_days_set.update(d for d in sub_rth if d is not None)
+            else:
+                rth_days_set.update(d for d in sub_days if d is not None)
         except Exception:
             continue
-    return len(days_set)
+    return (
+        len(days_set),
+        max(days_set) if days_set else None,
+        max(rth_days_set) if rth_days_set else None,
+    )
+
+
+def _slice_daily_df(df: pl.DataFrame, range_norm: str) -> pl.DataFrame:
+    """Slices a `day`-sorted daily DataFrame according to the UI range button."""
+    if df.is_empty() or range_norm == 'ALL':
+        return df
+    if range_norm == '1D':
+        return df.tail(2)
+    if range_norm == '5D':
+        return df.tail(5)
+    cutoff_map = {'1M': 35, '6M': 183, '1Y': 366, '5Y': 1827}
+    if range_norm in cutoff_map:
+        last_b_day = df['day'].max()
+        c_dt = last_b_day - timedelta(days=cutoff_map[range_norm])
+        return df.filter(pl.col('day') >= c_dt)
+    return df
 
 
 def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict, int]:
@@ -53,26 +92,32 @@ def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict
     if bars_path.exists():
         all_bars = (
             pl.scan_parquet(bars_path)
-            .filter((pl.col('ident') == symbol_str) & pl.col('close').is_not_null())
+            .filter(
+                (pl.col('ident') == symbol_str)
+                & pl.col('close').is_not_null()
+                & (pl.col('close') > 0)
+            )
             .select(['day', 'high', 'low', 'close', 'volume'])
             .collect()
             .sort('day')
         )
 
-    days_5m_count = _count_5m_days_for_symbol(cat, symbol_str)
+    days_5m_count, max_5m_day, max_rth_5m_day = _get_5m_day_coverage(cat, symbol_str)
 
     chart_dates: list[str] = []
     chart_prices: list[float] = []
     data_source = "1d Historic Daily"
-    today_dt = now_et().date()
+    anchor_5m_day = max_rth_5m_day or max_5m_day
 
-    if range_norm in ('1D', '5D', '1M'):
-        lookback_days = {'1D': 7, '5D': 10, '1M': 35}[range_norm]
-        s_5m = (today_dt - timedelta(days=lookback_days)).strftime('%Y-%m-%d')
-        q_sub = cat.quotes(vars=['quote.mark'], idents=symbol_str, start=s_5m, rth=True)
+    if range_norm in ('1D', '5D', '1M') and anchor_5m_day is not None:
+        lookback_days = {'1D': 7, '5D': 14, '1M': 35}[range_norm]
+        min_5m_days = {'1D': 1, '5D': 4, '1M': 15}[range_norm]
+        s_5m = (anchor_5m_day - timedelta(days=lookback_days)).strftime('%Y-%m-%d')
+        e_5m = anchor_5m_day.strftime('%Y-%m-%d')
+        q_sub = cat.quotes(vars=['quote.mark'], idents=symbol_str, start=s_5m, end=e_5m, rth=True)
         if not q_sub.is_empty():
-            q_sub = q_sub.filter(pl.col('quote.mark').is_not_null())
-        if not q_sub.is_empty():
+            q_sub = q_sub.filter(pl.col('quote.mark').is_not_null() & (pl.col('quote.mark') > 0))
+        if not q_sub.is_empty() and (all_bars.is_empty() or q_sub['day'].n_unique() >= min_5m_days):
             if range_norm == '1D':
                 last_5m_day = q_sub['day'].max()
                 q_sub = q_sub.filter(pl.col('day') == last_5m_day)
@@ -85,18 +130,16 @@ def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict
             data_source = "5m Intraday"
 
     if not chart_dates and not all_bars.is_empty():
-        b_sub = all_bars
-        cutoff_map = {'1D': 7, '5D': 10, '1M': 35, '6M': 183, '1Y': 366, '5Y': 1827}
-        if range_norm in cutoff_map:
-            last_b_day = all_bars['day'].max()
-            c_dt = last_b_day - timedelta(days=cutoff_map[range_norm])
-            b_sub = all_bars.filter(pl.col('day') >= c_dt)
+        b_sub = _slice_daily_df(all_bars, range_norm)
         chart_dates = [d.strftime('%Y-%m-%d') for d in b_sub['day'].to_list()]
         chart_prices = [round(float(v), 4) for v in b_sub['close'].to_list()]
         data_source = "1d Historic Daily"
 
     if not chart_dates and not f_df.is_empty() and 'quote.closePrice' in f_df.columns:
-        valid_c = f_df.filter(pl.col('quote.closePrice').is_not_null()).sort('day')
+        valid_c = f_df.filter(
+            pl.col('quote.closePrice').is_not_null() & (pl.col('quote.closePrice') > 0)
+        ).sort('day')
+        valid_c = _slice_daily_df(valid_c, range_norm)
         chart_dates = [d.strftime('%Y-%m-%d') for d in valid_c['day'].to_list()]
         chart_prices = [round(float(v), 4) for v in valid_c['quote.closePrice'].to_list()]
         data_source = "1d Fundamentals"
@@ -154,7 +197,7 @@ def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict
     latest_close_num = None
     if not all_bars.is_empty():
         latest_close_num = float(all_bars['close'][-1])
-    elif f_row.get('quote.closePrice') is not None:
+    elif f_row.get('quote.closePrice') is not None and float(f_row['quote.closePrice']) > 0:
         latest_close_num = float(f_row['quote.closePrice'])
     elif chart_prices:
         latest_close_num = float(chart_prices[-1])

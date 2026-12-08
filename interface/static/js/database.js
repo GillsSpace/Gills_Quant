@@ -213,6 +213,12 @@ function filterTickers() {
 
 let currentModalSymbol = null;
 let currentModalRange = '1Y';
+let tickerRequestSeq = 0;
+
+const MODAL_LOADING_HTML = `
+    <div style="width: 36px; height: 36px; border: 3px solid var(--card-divider); border-top-color: var(--accent-blue); border-radius: 50%; animation: spin 1s linear infinite;"></div>
+    <div style="color: var(--sub-color); font-family: var(--font-disp); font-size: 0.9rem;">Retrieving dataset metrics...</div>
+`;
 
 function openTickerModal(symbol) {
     const modal = document.getElementById('ticker-modal');
@@ -224,6 +230,7 @@ function openTickerModal(symbol) {
     document.getElementById('modal-ticker-symbol').innerText = symbol;
     document.getElementById('modal-ticker-name').innerText = 'Loading company metadata...';
 
+    loading.innerHTML = MODAL_LOADING_HTML;
     loading.style.display = 'flex';
     body.style.display = 'none';
     modal.classList.add('active');
@@ -233,6 +240,8 @@ function openTickerModal(symbol) {
 
 function loadTickerRange(range, isInitial = false) {
     if (!currentModalSymbol) return;
+    const targetSymbol = currentModalSymbol;
+    const reqId = ++tickerRequestSeq;
     currentModalRange = range;
 
     document.querySelectorAll('.range-btn').forEach(btn => {
@@ -241,15 +250,22 @@ function loadTickerRange(range, isInitial = false) {
 
     const loading = document.getElementById('modal-loading');
     const body = document.getElementById('modal-body');
+    const chartEl = document.getElementById('ticker-history-chart');
+    if (!isInitial && chartEl) {
+        chartEl.style.opacity = '0.45';
+    }
 
-    fetch('/api/ticker/' + encodeURIComponent(currentModalSymbol) + '?range=' + encodeURIComponent(range))
+    fetch('/api/ticker/' + encodeURIComponent(targetSymbol) + '?range=' + encodeURIComponent(range))
         .then(res => {
-            if (!res.ok) throw new Error('API failure');
+            if (!res.ok) throw new Error('API failure (' + res.status + ')');
             return res.json();
         })
         .then(data => {
+            if (reqId !== tickerRequestSeq || targetSymbol !== currentModalSymbol) return;
+
             loading.style.display = 'none';
             body.style.display = 'block';
+            if (chartEl) chartEl.style.opacity = '1';
 
             const catBadge = data.asset_category === 'fund' ? 'FUND / ETF' : 'STOCK';
             document.getElementById('modal-ticker-name').innerText = (data.name || data.asset_type || '') + ' · ' + catBadge;
@@ -266,18 +282,36 @@ function loadTickerRange(range, isInitial = false) {
                 }).join('');
             }
 
-            renderDetailChart(data.chart_dates, data.chart_prices, currentModalSymbol, data.data_source);
+            renderDetailChart(data.chart_dates, data.chart_prices, targetSymbol, data.data_source);
         })
         .catch(err => {
+            if (reqId !== tickerRequestSeq || targetSymbol !== currentModalSymbol) return;
             console.error(err);
+            if (chartEl) chartEl.style.opacity = '1';
             if (isInitial) {
                 document.getElementById('modal-ticker-name').innerText = 'Error loading ticker stats';
                 loading.innerHTML = '<div style="color: #ef4444; font-weight: 600; text-align: center; margin-top: 1rem;">Failed to fetch ticker stats.</div>';
+            } else if (chartEl) {
+                if (typeof Plotly !== 'undefined' && Plotly.purge) {
+                    Plotly.purge('ticker-history-chart');
+                }
+                chartEl.innerHTML = '<div style="color: #ef4444; font-weight: 600; text-align: center; padding-top: 5.5rem;">Failed to load ' + range + ' chart data.</div>';
             }
         });
 }
 
 function renderDetailChart(dates, prices, symbol, dataSource) {
+    const chartEl = document.getElementById('ticker-history-chart');
+    if (typeof Plotly !== 'undefined' && Plotly.purge && chartEl) {
+        Plotly.purge('ticker-history-chart');
+    }
+    if (!Array.isArray(dates) || dates.length === 0) {
+        if (chartEl) {
+            chartEl.innerHTML = '<div style="color: var(--sub-color); font-size: 0.9rem; text-align: center; padding-top: 5.5rem;">No price data available for this range.</div>';
+        }
+        return;
+    }
+
     const style = getComputedStyle(document.documentElement);
     const cardValColor = style.getPropertyValue('--card-val-color').trim() || '#f8fafc';
     const cardDivider = style.getPropertyValue('--card-divider').trim() || '#334155';
@@ -289,7 +323,7 @@ function renderDetailChart(dates, prices, symbol, dataSource) {
         y: prices,
         name: symbol,
         type: 'scatter',
-        mode: 'lines',
+        mode: dates.length <= 5 ? 'lines+markers' : 'lines',
         line: { color: accentBlue, width: 2 },
         hovertemplate: (isIntraday ? '<b>Time:</b> %{x}' : '<b>Date:</b> %{x}') + '<br><b>Price:</b> $%{y:.2f}<extra></extra>'
     };
