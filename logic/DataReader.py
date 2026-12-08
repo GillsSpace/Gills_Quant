@@ -235,6 +235,12 @@ class DataReader:
         return False
 
     @staticmethod
+    def _should_sort(sort: bool | None, fmt: ReturnFmt) -> bool:
+        if sort is not None:
+            return bool(sort)
+        return str(fmt).lower().strip() != 'lazy'
+
+    @staticmethod
     def _format_output(
         lf: pl.LazyFrame,
         fmt: ReturnFmt = 'lazy',
@@ -588,6 +594,7 @@ class DataReader:
         end_time: str | None = None,
         freq: str = '5m',
         fmt: ReturnFmt = 'lazy',
+        sort: bool | None = None,
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
@@ -685,7 +692,8 @@ class DataReader:
             c_s = max(cal_min_d, s_dt) if s_dt else cal_min_d
             c_e = min(cal_max_d, e_dt) if e_dt else cal_max_d
             out_lf = DataReader._apply_rth_calendar_filter_lazy(out_lf, c_s, c_e, apply_close_cap=(end_time is None))
-        out_lf = out_lf.sort(['ts', 'ident'])
+        if DataReader._should_sort(sort, fmt):
+            out_lf = out_lf.sort(['ts', 'ident'])
         return DataReader._format_output(out_lf, fmt)
 
     @staticmethod
@@ -695,6 +703,7 @@ class DataReader:
         start: str | None = None,
         end: str | None = None,
         fmt: ReturnFmt = 'lazy',
+        sort: bool | None = None,
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
@@ -734,7 +743,9 @@ class DataReader:
             want = list(dict.fromkeys(['day', 'ident'] + [v for v in req_vars if v in schema_names]))
             lf = lf.select(want)
 
-        return DataReader._format_output(lf.sort(['day', 'ident']), fmt)
+        if DataReader._should_sort(sort, fmt):
+            lf = lf.sort(['day', 'ident'])
+        return DataReader._format_output(lf, fmt)
 
     @staticmethod
     def return_actions(
@@ -743,6 +754,7 @@ class DataReader:
         end: str | None = None,
         use_all_history: bool = False,
         fmt: ReturnFmt = 'lazy',
+        sort: bool | None = None,
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
@@ -769,7 +781,9 @@ class DataReader:
             lf = lf.filter(pl.col('ex_date') <= date.fromisoformat(end[:10]))
         if req_idents is not None:
             lf = lf.filter(pl.col('ident').is_in(req_idents))
-        lf = lf.unique(subset=['ex_date', 'ident', 'action_type'], keep='last').sort(['ex_date', 'ident'])
+        lf = lf.unique(subset=['ex_date', 'ident', 'action_type'], keep='last')
+        if DataReader._should_sort(sort, fmt):
+            lf = lf.sort(['ex_date', 'ident'])
         return DataReader._format_output(lf, fmt)
 
     @staticmethod
@@ -780,6 +794,7 @@ class DataReader:
         use_all_history: bool = False,
         latest_period_only: bool = True,
         fmt: ReturnFmt = 'lazy',
+        sort: bool | None = None,
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
@@ -805,14 +820,13 @@ class DataReader:
                 lf = lf.filter(pl.col('filed_date') <= date.fromisoformat(as_of_end[:10]))
             if req_idents is not None:
                 lf = lf.filter(pl.col('ident').is_in(req_idents))
-            lf = (
-                lf.unique(subset=['ident', 'period_type', 'period_end', 'filed_date'], keep='last')
-                .sort(['ident', 'filed_date', 'period_end'])
-            )
+            lf = lf.unique(subset=['ident', 'period_type', 'period_end', 'filed_date'], keep='last')
             if latest_period_only:
                 schema_names = set(lf.collect_schema().names())
                 dedup_keys = ['ident', 'accn', 'period_type'] if 'accn' in schema_names else ['ident', 'filed_date', 'period_type']
-                lf = lf.unique(subset=dedup_keys, keep='last').sort(['ident', 'filed_date', 'period_end'])
+                lf = lf.sort(['ident', 'filed_date', 'period_end']).unique(subset=dedup_keys, keep='last')
+            if DataReader._should_sort(sort, fmt):
+                lf = lf.sort(['ident', 'filed_date', 'period_end'])
             return DataReader._format_output(lf, fmt)
 
         # Fallback to snapshot in data/reference/current_edgar_data.parquet if monthly/all not built yet
@@ -836,6 +850,7 @@ class DataReader:
         start: str | None = None,
         end: str | None = None,
         fmt: ReturnFmt = 'lazy',
+        sort: bool | None = None,
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
@@ -854,7 +869,9 @@ class DataReader:
             lf = lf.filter(pl.col('day') <= date.fromisoformat(end[:10]))
         if req_idents is not None:
             lf = lf.filter(pl.col('ident').is_in(req_idents))
-        return DataReader._format_output(lf.sort(['day', 'ident']), fmt)
+        if DataReader._should_sort(sort, fmt):
+            lf = lf.sort(['day', 'ident'])
+        return DataReader._format_output(lf, fmt)
 
     @staticmethod
     def return_tradingview_1d(
@@ -863,6 +880,7 @@ class DataReader:
         end: str | None = None,
         asset_type: Literal['all', 'stocks', 'funds'] = 'all',
         fmt: ReturnFmt = 'lazy',
+        sort: bool | None = None,
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
@@ -887,7 +905,9 @@ class DataReader:
         if at_norm in ('stocks', 'funds'):
             target_t = 'stock' if at_norm == 'stocks' else 'fund'
             lf = lf.filter(pl.col('type').str.to_lowercase() == target_t)
-        return DataReader._format_output(lf.sort(['day', 'ident']), fmt)
+        if DataReader._should_sort(sort, fmt):
+            lf = lf.sort(['day', 'ident'])
+        return DataReader._format_output(lf, fmt)
 
     # ------------------------------------------------------------------
     # Point-in-Time Corporate Action Adjustment Engine (< 5 ms sparse)

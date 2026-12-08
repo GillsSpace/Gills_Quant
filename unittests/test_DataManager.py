@@ -739,6 +739,12 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         with self.assertRaises(ValueError):
             DR.build_panel_1d_historic(["quote.mark"], start="2026-08-01", end="2026-08-31", idents=["AAPL"])
 
+        # 5. Default lazy queries skip trailing global SORT BY for slice pushdown unless sort=True
+        self.assertNotIn("SORT BY", DR.return_schwab_5m().head(5).explain())
+        self.assertNotIn("SORT BY", DR.return_schwab_1d_historic().head(5).explain())
+        self.assertIsInstance(DR.return_schwab_5m().head(5).collect(), pl.DataFrame)
+        self.assertIn("SORT BY", DR.return_schwab_5m(sort=True).head(5).explain())
+
 
 if __name__ == "__main__":
     unittest.main()
