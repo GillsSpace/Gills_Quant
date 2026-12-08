@@ -215,6 +215,42 @@
                 {% endif %}
 
             </div>
+
+            <!-- COLLAPSIBLE HISTORIC DAILY METHODOLOGY & ERROR BUDGET CARD -->
+            <details class="quant-box border-gold" style="margin-bottom: 1.5rem;">
+                <summary class="quant-head" style="cursor: pointer; list-style: none; user-select: none; margin-bottom: 0;">
+                    <div class="quant-title">HOW HISTORIC DAILY (bars_1d) IS FORMED &amp; DATA QUALITY <span style="font-size: 0.72rem; color: var(--sub-color); font-weight: 400; margin-left: 0.4rem;">[Click to Expand]</span></div>
+                    <div class="quant-tag">HISTORIC METHODOLOGY</div>
+                </summary>
+                <div class="quant-sub" style="margin-top: 0.65rem;">Construction pipeline, cleaning assumptions, error ranges, and source filtering rules for data/historic_daily/bars_1d.parquet</div>
+                <div class="quant-body" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.25rem; margin-top: 0.75rem;">
+                    <div>
+                        <div style="font-family: var(--font-disp); font-size: 0.8rem; font-weight: 700; color: var(--accent-gold); margin-bottom: 0.45rem; letter-spacing: 0.05em;">1. CONSTRUCTION &amp; SOURCE TAGGING</div>
+                        <ul style="margin: 0; padding-left: 1.1rem; font-size: 0.82rem; line-height: 1.5; color: var(--sub-color);">
+                            <li><code style="color: var(--accent-gold);">schwab_hist_unadj</code> (<strong>2006-12-02 &ndash; 2026-12-02</strong>): 20-year Schwab daily backfill reverse-adjusted back to actual as-traded tape prices.</li>
+                            <li><code style="color: var(--accent-blue);">schwab_quotes_eod</code> (<strong>2026-12-03+</strong>): Nightly EOD bars appended from our live 24/7 <code>quotes_5m</code> stream &mdash; 100% self-collected and zero vendor adjustment.</li>
+                            <li><strong>Isolation rule:</strong> Filter <code>source == 'schwab_quotes_eod'</code> (or use <code>fundamentals_1d</code>) to restrict rolling windows strictly to self-collected live data.</li>
+                        </ul>
+                    </div>
+                    <div>
+                        <div style="font-family: var(--font-disp); font-size: 0.8rem; font-weight: 700; color: var(--accent-blue); margin-bottom: 0.45rem; letter-spacing: 0.05em;">2. CLEANING STEPS &amp; ASSUMPTIONS</div>
+                        <ul style="margin: 0; padding-left: 1.1rem; font-size: 0.82rem; line-height: 1.5; color: var(--sub-color);">
+                            <li><strong>Self-verifying splits:</strong> Skips rare splits Schwab left raw/unadjusted across <code>ex_date</code> (undid 118 over-applied splits on micro-caps and forward splits).</li>
+                            <li><strong>Special dividend add-back:</strong> Restores Schwab-subtracted <code>SC</code> payouts (and large US <code>CD &ge; $5</code> with &le;25% yield &amp; &lt;3% overnight open gap) across prior history &amp; splits (120 series restored; unadjusted payouts &amp; foreign-currency ADRs untouched).</li>
+                            <li><strong>Validation gate:</strong> Drops legacy <code>close == 0</code> rows, clamps OHLC bounds, verifies non-shrinking row counts via <code>safe_write_bars_1d()</code>, and masks residual <code>&le; 0</code> values to <code>NaN</code> automatically under <code>clean=True</code> (default).</li>
+                        </ul>
+                    </div>
+                    <div>
+                        <div style="font-family: var(--font-disp); font-size: 0.8rem; font-weight: 700; color: var(--accent-gold); margin-bottom: 0.45rem; letter-spacing: 0.05em;">3. ESTIMATED ERROR RANGES &amp; CAVEATS</div>
+                        <ul style="margin: 0; padding-left: 1.1rem; font-size: 0.82rem; line-height: 1.5; color: var(--sub-color);">
+                            <li><strong>Live tape agreement:</strong> <strong>98.35%</strong> of active matched tickers agree within 1% of live <code>quotes_5m</code> tape (4,181 / 4,251 on 2025-10-15; 0 worsened after audit).</li>
+                            <li><strong>Spin-offs (~1.6%):</strong> Names with corporate spin-offs (e.g. <code>CTVA</code>, <code>FDX</code>, <code>BDX</code>) retain Schwab multiplicative adjustments for return continuity.</li>
+                            <li><strong>Residual &le;0 rows (~0.12%):</strong> 41 pre-rename/low-priced names (e.g. <code>GEN</code>, <code>TPL</code>) are auto-masked to <code>NaN</code> by <code>clean=True</code>.</li>
+                            <li><strong>Survivorship:</strong> Pre-Sep 2025 history covers active <code>u00</code> symbols only (no delisted tickers) &mdash; ideal for ETFs, factor/beta warm-up, and regime checks.</li>
+                        </ul>
+                    </div>
+                </div>
+            </details>
             {% else %}
             <div class="quant-box border-gold" style="padding: 2rem; text-align: center;">
                 <h3 style="color: #ef4444; font-family: var(--font-disp); margin-bottom: 0.5rem;">Parquet Lakehouse Offline</h3>
@@ -394,6 +430,19 @@
 
         <!-- FIELDS TAB -->
         <div id="content-fields" class="tab-content" style="display: none;">
+            <!-- POINT-IN-TIME AVAILABILITY CALLOUT -->
+            <div class="quant-box border-gold" style="margin-bottom: 1.5rem; padding: 0.9rem 1.15rem;">
+                <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem;">
+                    <div style="font-family: var(--font-disp); font-size: 0.85rem; font-weight: 700; letter-spacing: 0.06em; color: var(--accent-gold);">
+                        POINT-IN-TIME AVAILABILITY TIMING
+                    </div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 1.25rem; font-size: 0.82rem; color: var(--sub-color);">
+                        <span><strong style="color: var(--accent-blue);">5m Quote Vars (<code>quotes_5m</code>):</strong> Known live at each 5-minute timestamp <code>ts</code>.</span>
+                        <span><strong style="color: var(--accent-gold);">Daily Vars (<code>fundamentals_1d</code>, <code>universe_1d</code>, <code>bars_1d</code>, <code>edgar</code>, <code>corporate_actions</code>):</strong> Assumed known by <strong>06:00 AM ET the next day</strong> (prior full day&apos;s processing completes before 06:00 AM ET).</span>
+                    </div>
+                </div>
+            </div>
+
             <!-- SECTION 1: MAIN DATA -->
             <div style="margin-bottom: 2.25rem;">
                 <div style="display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; border-bottom: 1px solid var(--card-divider); padding-bottom: 0.5rem;">
@@ -412,7 +461,7 @@
                             <div class="quant-title">5M QUOTE VARIABLES (quotes_5m)</div>
                             <div class="quant-tag">{{ db_info.num_qvars if db_info else 0 }} VARS</div>
                         </div>
-                        <div class="quant-sub">24/7 5-minute level-1 quote &amp; trade ticks; Keys: [day, time, ident] (+ ts)</div>
+                        <div class="quant-sub">Known live at each 5m ts (24/7 level-1 quote &amp; trade ticks); Keys: [day, time, ident] (+ ts)</div>
                         <div class="quant-body">
                             {% if db_info and db_info.qvars %}
                             <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
@@ -435,7 +484,7 @@
                             <div class="quant-title">DAILY FUNDAMENTALS (fundamentals_1d)</div>
                             <div class="quant-tag">{{ db_info.num_fvars if db_info else 0 }} VARS</div>
                         </div>
-                        <div class="quant-sub">Daily Schwab fundamentals &amp; reference metadata; Keys: [day, ident]</div>
+                        <div class="quant-sub">Known by 06:00 AM ET next day (Schwab fundamentals &amp; reference); Keys: [day, ident]</div>
                         <div class="quant-body">
                             {% if db_info and db_info.fvars %}
                             <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
@@ -458,7 +507,7 @@
                             <div class="quant-title">DAILY UNIVERSE (universe_1d)</div>
                             <div class="quant-tag">{{ db_info.num_universe_vars if db_info else 0 }} VARS</div>
                         </div>
-                        <div class="quant-sub">Point-in-time u00 membership &amp; classification; Keys: [day, ident]</div>
+                        <div class="quant-sub">Known by 06:00 AM ET next day (point-in-time u00 membership); Keys: [day, ident]</div>
                         <div class="quant-body">
                             {% if db_info and db_info.universe_vars %}
                             <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
@@ -496,7 +545,7 @@
                             <div class="quant-title">DAILY OHLCV BARS (bars_1d)</div>
                             <div class="quant-tag">{{ db_info.num_bars_1d_vars if db_info else 0 }} VARS</div>
                         </div>
-                        <div class="quant-sub">20-year actual unadjusted daily OHLCV bars; Keys: [day, ident]</div>
+                        <div class="quant-sub">Known by 06:00 AM ET next day (20y unadjusted OHLCV; see Overview methodology card); Keys: [day, ident]</div>
                         <div class="quant-body">
                             {% if db_info and db_info.bars_1d_vars %}
                             <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
@@ -519,7 +568,7 @@
                             <div class="quant-title">SEC EDGAR XBRL (edgar_filings_all)</div>
                             <div class="quant-tag">{{ db_info.num_edgar_vars if db_info else 0 }} VARS</div>
                         </div>
-                        <div class="quant-sub">PIT quarterly/annual financial statements; Keys: [ident, accn, filed_date, period_end]</div>
+                        <div class="quant-sub">Known by 06:00 AM ET next day (PIT quarterly/annual financials); Keys: [ident, accn, filed_date, period_end]</div>
                         <div class="quant-body">
                             {% if db_info and db_info.edgar_vars %}
                             <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
@@ -542,7 +591,7 @@
                             <div class="quant-title">CORPORATE ACTIONS (corporate_actions_all)</div>
                             <div class="quant-tag">{{ db_info.num_ca_vars if db_info else 0 }} VARS</div>
                         </div>
-                        <div class="quant-sub">Splits, cash dividends, and ticker changes; Keys: [ex_date, ident]</div>
+                        <div class="quant-sub">Known by 06:00 AM ET next day (splits, dividends &amp; ticker changes); Keys: [ex_date, ident]</div>
                         <div class="quant-body">
                             {% if db_info and db_info.ca_vars %}
                             <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">

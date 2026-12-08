@@ -71,14 +71,18 @@ Never conflate 5-minute intraday quote storage with multi-decade daily bar histo
 
 Keep these vendor/table quirks in mind in all research, notebooks, and production strategies:
 
-1. **`bars_1d.parquet` vendor artifacts & self-verifying unadjustment (`schwab_hist_unadj`)**:
-   - `unadjust_schwab_daily_candles()` self-verifies both splits (skipping rare splits Schwab left raw/unadjusted across `ex_date`) and special cash dividends (`SC` or large US `CD`, adding them back across prior history/splits only when verified by overnight-gap continuity so unadjusted payouts and foreign-currency outliers are untouched).
-   - A one-time audit repair on `data/historic_daily/bars_1d.parquet` undid 118 over-applied splits, restored 120 Schwab-subtracted special-dividend series (e.g. `COST` back to exact `$38.44` on `2009-03-09`), and dropped legacy zero-close rows; ~29k residual pre-rename/spin-off `close <= 0` rows (e.g. `GEN`/`NLOK`, `TPL`) remain in cold vendor history and are masked to `NaN` when querying with `clean=True` (default on `panel()`/`panel_1d()`). Always guard custom scans with `(close > 0)`.
-2. **Schwab `fundamental.fundLeverageFactor` is stored in percent**:
+1. **`bars_1d.parquet` vendor artifacts, cleaning error budget & self-verifying unadjustment (`schwab_hist_unadj` vs `schwab_quotes_eod`)**:
+   - `source` column separates `schwab_hist_unadj` (`2006-12-02`–`2026-12-02` Schwab backfill) from `schwab_quotes_eod` (`2026-12-03`+ self-collected EOD bars derived from live `quotes_5m`). Filter `source == 'schwab_quotes_eod'` (or query `fundamentals_1d`) to isolate strictly self-collected history.
+   - `unadjust_schwab_daily_candles()` self-verifies both splits (skipping rare splits Schwab left raw/unadjusted across `ex_date`) and special cash dividends (`SC` or large US `CD >= $5` with `<= 25%` yield and `< 3%` overnight open gap, adding them back across prior history/splits only when verified by overnight-gap continuity so unadjusted payouts and foreign-currency outliers are untouched).
+   - **Cleaned Error Budget** (after one-time audit repair undoing 118 over-applied splits, restoring 120 Schwab-subtracted special-dividend series such as `COST` back to `$38.44` on `2009-03-09`, and dropping legacy `close == 0` rows): **98.35%** (`4,181 / 4,251` matched tickers on `2025-10-15`) match live `quotes_5m` tape within 1% (`0` worsened); **~1.6%** retain Schwab multiplicative spin-off adjustments (`CTVA`, `FDX`, `BDX`) for return continuity; **~0.12%** (`29,406` rows across 41 pre-rename/low-priced names like `GEN`/`TPL`) remain `close <= 0` and are automatically masked to `NaN` by `clean=True` (default on `panel()`/`panel_1d()`). Always guard custom raw scans with `(close > 0)`.
+2. **Point-in-Time Availability Timing (`5m` vs `1d`)**:
+   - **5m quote variables (`quotes_5m`)** are known live at each 5-minute timestamp `ts` (collected 24/7).
+   - **Daily variables (`fundamentals_1d`, `universe_1d`, `bars_1d`, `edgar_filings`, `corporate_actions`)** are assumed known by **06:00 AM ET the next morning** (all ingestion, compaction, and overnight processing for day `D` completes before `06:00 AM ET` on day `D + 1`).
+3. **Schwab `fundamental.fundLeverageFactor` is stored in percent**:
    - `100.0` means **1x unleveraged** (e.g., `SPY`, `QQQ`), `300.0` means **3x**, `-300.0` means **-3x**, and `0.0` is reported for equities (`AAPL`, `MSFT`). Divide by `100.0` when `abs(val) >= 50.0` for display as leverage multiple.
-3. **`edgar_filings` comparative `period_end` rows per accession (`accn`)**:
+4. **`edgar_filings` comparative `period_end` rows per accession (`accn`)**:
    - XBRL company-facts extraction emits multiple comparative `period_end` rows under the same `(ident, accn, filed_date)` (e.g. current quarter plus prior-year comparative quarter/balance-sheet snapshot).
    - Always deduplicate or take the latest `period_end` per `(ident, filed_date)` (or use `db.panel_1d()` / `join_asof(..., strategy='backward')` ordered by `(filed_date, period_end)`) so point-in-time joins never multiply rows or pull blank prior-year comparatives.
-4. **5m Intraday vs. 1d Historic Survivorship Rules**:
+5. **5m Intraday vs. 1d Historic Survivorship Rules**:
    - Looping directly over `5m` data (`quotes()`, `panel()`) only sees active `u00` tickers at that timestamp (survivorship-bias-free).
    - Looping over `1d` historic data (`bars_1d()`, `panel_1d()`) requires explicit point-in-time inclusion masks (`universe_1d` or `DynamicFilter` price/liquidity/market-cap rules).
