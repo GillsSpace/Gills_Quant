@@ -613,6 +613,7 @@ class DataReader:
         period_type: str = 'Q',
         use_all_history: bool = False,
         idents: str | Sequence[str] | None = None,
+        latest_period_only: bool = True,
     ) -> pl.DataFrame:
         p = self.paths()
         req_idents = self._resolve_ident_alias(ident, idents)
@@ -632,11 +633,15 @@ class DataReader:
                 lf = lf.filter(pl.col('filed_date') <= date.fromisoformat(as_of_end[:10]))
             if req_idents is not None:
                 lf = lf.filter(pl.col('ident').is_in(req_idents))
-            return (
+            df_ed = (
                 lf.collect()
                 .unique(subset=['ident', 'period_type', 'period_end', 'filed_date'], keep='last')
                 .sort(['ident', 'filed_date', 'period_end'])
             )
+            if latest_period_only and not df_ed.is_empty():
+                dedup_keys = ['ident', 'accn', 'period_type'] if 'accn' in df_ed.columns else ['ident', 'filed_date', 'period_type']
+                df_ed = df_ed.unique(subset=dedup_keys, keep='last').sort(['ident', 'filed_date', 'period_end'])
+            return df_ed
 
         # Fallback to snapshot in data/reference/current_edgar_data.parquet if monthly/all not built yet
         ref_cur = self.data_path / 'reference' / 'current_edgar_data.parquet'
@@ -799,6 +804,7 @@ class DataReader:
         asset_type: Literal['all', 'stocks', 'funds'] = 'all',
         as_of_day: str | None = None,
         ident: str | Sequence[str] | None = None,
+        clean: bool = True,
     ) -> Panel:
         self._reject_date_as_arg(vars, 'vars')
         var_list = [vars] if isinstance(vars, str) else list(vars)
@@ -882,6 +888,8 @@ class DataReader:
                             arr *= price_mult_d[day_idx_for_t]
                         elif v in VOLUME_COLS_5M:
                             arr *= vol_mult_d[day_idx_for_t]
+                    if clean and v in PRICE_COLS_5M:
+                        arr[arr <= 0] = np.nan
                 out_arrays[v] = arr
 
         # 2. Populate daily Schwab fundamentals if requested
@@ -966,6 +974,7 @@ class DataReader:
         asset_type: Literal['all', 'stocks', 'funds'] = 'all',
         as_of_day: str | None = None,
         ident: str | Sequence[str] | None = None,
+        clean: bool = True,
     ) -> Panel:
         """
         Loads 20-year daily actual-price OHLCV (`data/historic_daily/bars_1d.parquet`) paired seamlessly
@@ -1030,6 +1039,8 @@ class DataReader:
                 arr[row_i, col_j] = bars_df[v].cast(pl.Float64).to_numpy()
                 if adjust != 'none':
                     arr *= (v_mult if v == 'volume' else p_mult)
+                if clean and v in bar_price_cols:
+                    arr[arr <= 0] = np.nan
                 out_arrays[v] = arr
 
         ed_vars = [v for v in var_list if v in EDGAR_FVAR_SET and v not in out_arrays]

@@ -754,6 +754,41 @@ def write_1d_fundamentals(
     return True
 
 
+def safe_write_bars_1d(
+    merged: pl.DataFrame,
+    bars_path: Path,
+    min_expected_rows: int = 0,
+) -> None:
+    """
+    Pre-swap validation gate + rolling `.bak` rotation before updating `bars_1d.parquet`.
+    Validates schema columns, clamps OHLC bounds (`low <= open,close <= high`), enforces
+    non-shrinking row count and `null_close == 0`, rotates a `.bak` backup, and atomically replaces.
+    """
+    missing_cols = [c for c in BARS_1D_SCHEMA if c not in merged.columns]
+    if missing_cols:
+        raise ValueError(f"bars_1d schema validation failed; missing columns: {missing_cols}")
+
+    if merged.height < int(min_expected_rows):
+        raise ValueError(
+            f"bars_1d row-count regression blocked: {merged.height:,} < expected minimum {int(min_expected_rows):,}"
+        )
+
+    null_close = int(merged['close'].null_count())
+    if null_close > 0:
+        raise ValueError(f"bars_1d validation failed: {null_close} null close values")
+
+    sanitized = merged.with_columns([
+        pl.max_horizontal(['open', 'high', 'low', 'close']).alias('high'),
+        pl.min_horizontal(['open', 'high', 'low', 'close']).alias('low'),
+    ])
+
+    if bars_path.exists():
+        bak_path = bars_path.with_name(f"{bars_path.name}.bak")
+        shutil.copy2(bars_path, bak_path)
+
+    atomic_write_parquet(sanitized, bars_path, row_group_size=250_000)
+
+
 def append_daily_bars_from_quotes(
     day_str: str,
     quotes_df: pl.DataFrame,
@@ -804,13 +839,15 @@ def append_daily_bars_from_quotes(
     if daily_rows.is_empty():
         return 0
 
+    min_rows = 0
     if bars_path.exists():
         existing = pl.read_parquet(bars_path).filter(pl.col('day') != day_val)
+        min_rows = existing.height
         merged = pl.concat([existing, daily_rows], how='diagonal_relaxed').sort(['ident', 'day'])
     else:
         merged = daily_rows.sort(['ident', 'day'])
 
-    atomic_write_parquet(merged, bars_path, row_group_size=250_000)
+    safe_write_bars_1d(merged, bars_path, min_expected_rows=min_rows)
     return len(daily_rows)
 
 
@@ -845,9 +882,13 @@ def unadjust_schwab_daily_candles(
                 cum_future_split *= s_ratio
 
         o = round(float(c['open']) * cum_future_split, 4)
-        h = round(float(c['high']) * cum_future_split, 4)
-        l = round(float(c['low']) * cum_future_split, 4)
+        h_raw = round(float(c['high']) * cum_future_split, 4)
+        l_raw = round(float(c['low']) * cum_future_split, 4)
         cl = round(float(c['close']) * cum_future_split, 4)
+        if cl <= 0:
+            continue
+        h = max(o, h_raw, l_raw, cl)
+        l = min(o, h_raw, l_raw, cl)
         vol = int(round(float(c.get('volume') or 0) / cum_future_split))
         rows.append({
             'day': d_str,

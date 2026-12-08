@@ -634,8 +634,9 @@ class DataManager:
         if not frames:
             return 0
         new_bars = pl.concat(frames, how='diagonal_relaxed')
-        merged = pl.concat([pl.read_parquet(bars_path), new_bars], how='diagonal_relaxed').unique(subset=['ident', 'day'], keep='last').sort(['ident', 'day'])
-        ps.atomic_write_parquet(merged, bars_path, row_group_size=250_000)
+        existing_bars = pl.read_parquet(bars_path)
+        merged = pl.concat([existing_bars, new_bars], how='diagonal_relaxed').unique(subset=['ident', 'day'], keep='last').sort(['ident', 'day'])
+        ps.safe_write_bars_1d(merged, bars_path, min_expected_rows=existing_bars.height)
         return len(missing_syms)
 
     @staticmethod
