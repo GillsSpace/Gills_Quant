@@ -242,6 +242,48 @@ def get_parquet_database_info() -> dict | None:
     qvars_all = sorted(list(DataManager.quote_fields) + list(DataManager.extra_quote_fields))
     fvars_all = sorted(list(DataManager.fundamental_fields) + list(DataManager.extra_fundamental_fields))
 
+    def _schema_cols(parquet_path: Path | None, exclude: set[str], fallback: list[str], sort_cols: bool = False) -> list[str]:
+        if parquet_path is not None and parquet_path.exists():
+            try:
+                cols = [c for c in pl.scan_parquet(parquet_path).collect_schema().names() if c not in exclude]
+                return sorted(cols) if sort_cols else cols
+            except Exception:
+                pass
+        return sorted(fallback) if sort_cols else list(fallback)
+
+    newest_u_file = None
+    for m_dir in reversed(months_dirs):
+        candidate = m_dir / 'universe_1d.parquet'
+        if candidate.exists():
+            newest_u_file = candidate
+            break
+    if newest_u_file is None:
+        u_latest = cat.paths()['universe_latest']
+        if u_latest.exists():
+            newest_u_file = u_latest
+
+    universe_vars = _schema_cols(
+        newest_u_file,
+        {'day', 'ident'},
+        ['ticker_tv', 'type', 'exchange', 'sector', 'industry', 'close', 'average_volume_30d_calc', 'market_cap_basic'],
+    )
+    bars_1d_vars = _schema_cols(
+        bars_1d_file,
+        {'day', 'ident'},
+        ['open', 'high', 'low', 'close', 'volume', 'source'],
+    )
+    edgar_vars = _schema_cols(
+        edgar_all_file,
+        {'ident', 'cik', 'accn', 'form', 'period_type', 'fy', 'fp', 'filed_date', 'period_end'},
+        [],
+        sort_cols=True,
+    )
+    ca_vars = _schema_cols(
+        ca_all_file,
+        {'ex_date', 'ident'},
+        ['payable_date', 'declaration_date', 'action_type', 'corporate.splitRatio', 'corporate.divAmount', 'dividend_type', 'new_symbol', 'source'],
+    )
+
     return {
         'days': sorted(chronological_days, reverse=True),
         'days_json': json.dumps(chronological_days),
@@ -259,11 +301,19 @@ def get_parquet_database_info() -> dict | None:
         'idents': all_idents,
         'qvars': qvars_all,
         'fvars': fvars_all,
+        'universe_vars': universe_vars,
+        'bars_1d_vars': bars_1d_vars,
+        'edgar_vars': edgar_vars,
+        'ca_vars': ca_vars,
         'num_days': len(all_days),
         'num_times': 288,
         'num_idents': len(all_idents),
         'num_qvars': len(qvars_all),
         'num_fvars': len(fvars_all),
+        'num_universe_vars': len(universe_vars),
+        'num_bars_1d_vars': len(bars_1d_vars),
+        'num_edgar_vars': len(edgar_vars),
+        'num_ca_vars': len(ca_vars),
         'path': str(p['months']),
         'months_count': len(months_dirs),
         'staging_days_count': len(staging_dirs),

@@ -54,7 +54,7 @@
                             </div>
                             <div class="quant-data-row">
                                 <span class="quant-data-label" data-tooltip="Self-contained monthly directories (months/YYYY-MM/) plus active intraday staging folders.">Partitions</span>
-                                <span class="quant-data-val">{{ db_info.months_count }} Months ({{ db_info.staging_days_count }} staging)</span>
+                                <span class="quant-data-val">{{ db_info.months_count }} Months + {{ db_info.staging_days_count }} Staging Days</span>
                             </div>
                             <div class="quant-data-row">
                                 <span class="quant-data-label" data-tooltip="Total distinct trading/calendar days stored across the 5m intraday Parquet Lakehouse.">Recorded Days</span>
@@ -107,7 +107,7 @@
                                     <span class="quant-data-label" style="color: var(--accent-blue);" data-tooltip="5-minute quote table updated 24/7 across active u00 symbols (naturally survivorship-bias-free).">5m Quotes (quotes_5m)</span>
                                     <span class="quant-data-val">{{ db_info.num_days }}d × {{ db_info.num_times }}t × {{ db_info.num_qvars }} cols</span>
                                 </div>
-                                <span style="font-size: 0.75rem; color: var(--card-sub-color); font-family: var(--font-mono);">Keys: [day, time, ts, ident]</span>
+                                <span style="font-size: 0.75rem; color: var(--card-sub-color); font-family: var(--font-mono);">Keys: [day, time, ident] (+ ts datetime)</span>
                             </div>
                             <div class="quant-data-row" style="flex-direction: column; align-items: flex-start; gap: 0.25rem; margin-top: 0.4rem;">
                                 <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
@@ -394,54 +394,172 @@
 
         <!-- FIELDS TAB -->
         <div id="content-fields" class="tab-content" style="display: none;">
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.5rem;">
-                
-                <!-- Quote Variables -->
-                <div class="quant-box border-blue">
-                    <div class="quant-head">
-                        <div class="quant-title">QUOTE VARIABLES</div>
-                        <div class="quant-tag">{{ db_info.num_qvars if db_info else 0 }} VARS</div>
+            <!-- SECTION 1: MAIN DATA -->
+            <div style="margin-bottom: 2.25rem;">
+                <div style="display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; border-bottom: 1px solid var(--card-divider); padding-bottom: 0.5rem;">
+                    <div style="font-family: var(--font-disp); font-size: 1rem; font-weight: 700; letter-spacing: 0.08em; color: var(--accent-blue);">
+                        MAIN DATA &mdash; 5M INTRADAY LAKEHOUSE
                     </div>
-                    <div class="quant-sub">High-frequency 5-minute level-1 quote &amp; trade metrics</div>
-                    <div class="quant-body">
-                        {% if db_info and db_info.qvars %}
-                        <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 480px; overflow-y: auto;">
-                            {% for var in db_info.qvars %}
-                            <div class="quant-var-item">
-                                <span class="quant-var-badge qvar-badge">quote</span>
-                                <span class="quant-var-name">{{ var }}</span>
-                            </div>
-                            {% endfor %}
-                        </div>
-                        {% else %}
-                        <div style="color: var(--sub-color);">No quote variables.</div>
-                        {% endif %}
+                    <div style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--sub-color);">
+                        data/months/ &amp; data/staging/ &middot; Point-in-time active u00
                     </div>
                 </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.5rem;">
 
-                <!-- Fundamental Variables -->
-                <div class="quant-box border-gold">
-                    <div class="quant-head">
-                        <div class="quant-title">FUNDAMENTAL VARIABLES</div>
-                        <div class="quant-tag">{{ db_info.num_fvars if db_info else 0 }} VARS</div>
-                    </div>
-                    <div class="quant-sub">Daily company fundamentals, ratios, and SEC EDGAR parameters</div>
-                    <div class="quant-body">
-                        {% if db_info and db_info.fvars %}
-                        <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 480px; overflow-y: auto;">
-                            {% for var in db_info.fvars %}
-                            <div class="quant-var-item">
-                                <span class="quant-var-badge fvar-badge">fundamental</span>
-                                <span class="quant-var-name">{{ var }}</span>
-                            </div>
-                            {% endfor %}
+                    <!-- 5m Quote Variables -->
+                    <div class="quant-box border-blue">
+                        <div class="quant-head">
+                            <div class="quant-title">5M QUOTE VARIABLES (quotes_5m)</div>
+                            <div class="quant-tag">{{ db_info.num_qvars if db_info else 0 }} VARS</div>
                         </div>
-                        {% else %}
-                        <div style="color: var(--sub-color);">No fundamental variables.</div>
-                        {% endif %}
+                        <div class="quant-sub">24/7 5-minute level-1 quote &amp; trade ticks; Keys: [day, time, ident] (+ ts)</div>
+                        <div class="quant-body">
+                            {% if db_info and db_info.qvars %}
+                            <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
+                                {% for var in db_info.qvars %}
+                                <div class="quant-var-item">
+                                    <span class="quant-var-badge qvar-badge">quote</span>
+                                    <span class="quant-var-name">{{ var }}</span>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            {% else %}
+                            <div style="color: var(--sub-color);">No quote variables.</div>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    <!-- Daily Fundamental Variables -->
+                    <div class="quant-box border-blue">
+                        <div class="quant-head">
+                            <div class="quant-title">DAILY FUNDAMENTALS (fundamentals_1d)</div>
+                            <div class="quant-tag">{{ db_info.num_fvars if db_info else 0 }} VARS</div>
+                        </div>
+                        <div class="quant-sub">Daily Schwab fundamentals &amp; reference metadata; Keys: [day, ident]</div>
+                        <div class="quant-body">
+                            {% if db_info and db_info.fvars %}
+                            <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
+                                {% for var in db_info.fvars %}
+                                <div class="quant-var-item">
+                                    <span class="quant-var-badge fvar-badge">fundamental</span>
+                                    <span class="quant-var-name">{{ var }}</span>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            {% else %}
+                            <div style="color: var(--sub-color);">No fundamental variables.</div>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    <!-- Daily Universe Variables -->
+                    <div class="quant-box border-blue">
+                        <div class="quant-head">
+                            <div class="quant-title">DAILY UNIVERSE (universe_1d)</div>
+                            <div class="quant-tag">{{ db_info.num_universe_vars if db_info else 0 }} VARS</div>
+                        </div>
+                        <div class="quant-sub">Point-in-time u00 membership &amp; classification; Keys: [day, ident]</div>
+                        <div class="quant-body">
+                            {% if db_info and db_info.universe_vars %}
+                            <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
+                                {% for var in db_info.universe_vars %}
+                                <div class="quant-var-item">
+                                    <span class="quant-var-badge qvar-badge">u00</span>
+                                    <span class="quant-var-name">{{ var }}</span>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            {% else %}
+                            <div style="color: var(--sub-color);">No universe variables.</div>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- SECTION 2: HISTORIC DATA -->
+            <div>
+                <div style="display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; border-bottom: 1px solid var(--card-divider); padding-bottom: 0.5rem;">
+                    <div style="font-family: var(--font-disp); font-size: 1rem; font-weight: 700; letter-spacing: 0.08em; color: var(--accent-gold);">
+                        HISTORIC DATA &mdash; 20-YEAR DAILY STORE
+                    </div>
+                    <div style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--sub-color);">
+                        data/historic_daily/ &middot; Unadjusted OHLCV, SEC EDGAR XBRL, &amp; Corporate Actions
                     </div>
                 </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.5rem;">
 
+                    <!-- Daily OHLCV Bars -->
+                    <div class="quant-box border-gold">
+                        <div class="quant-head">
+                            <div class="quant-title">DAILY OHLCV BARS (bars_1d)</div>
+                            <div class="quant-tag">{{ db_info.num_bars_1d_vars if db_info else 0 }} VARS</div>
+                        </div>
+                        <div class="quant-sub">20-year actual unadjusted daily OHLCV bars; Keys: [day, ident]</div>
+                        <div class="quant-body">
+                            {% if db_info and db_info.bars_1d_vars %}
+                            <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
+                                {% for var in db_info.bars_1d_vars %}
+                                <div class="quant-var-item">
+                                    <span class="quant-var-badge fvar-badge">1d bar</span>
+                                    <span class="quant-var-name">{{ var }}</span>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            {% else %}
+                            <div style="color: var(--sub-color);">No daily bar variables.</div>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    <!-- SEC EDGAR Filings -->
+                    <div class="quant-box border-gold">
+                        <div class="quant-head">
+                            <div class="quant-title">SEC EDGAR XBRL (edgar_filings_all)</div>
+                            <div class="quant-tag">{{ db_info.num_edgar_vars if db_info else 0 }} VARS</div>
+                        </div>
+                        <div class="quant-sub">PIT quarterly/annual financial statements; Keys: [ident, accn, filed_date, period_end]</div>
+                        <div class="quant-body">
+                            {% if db_info and db_info.edgar_vars %}
+                            <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
+                                {% for var in db_info.edgar_vars %}
+                                <div class="quant-var-item">
+                                    <span class="quant-var-badge fvar-badge">edgar</span>
+                                    <span class="quant-var-name">{{ var }}</span>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            {% else %}
+                            <div style="color: var(--sub-color);">No EDGAR variables.</div>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    <!-- Corporate Actions -->
+                    <div class="quant-box border-gold">
+                        <div class="quant-head">
+                            <div class="quant-title">CORPORATE ACTIONS (corporate_actions_all)</div>
+                            <div class="quant-tag">{{ db_info.num_ca_vars if db_info else 0 }} VARS</div>
+                        </div>
+                        <div class="quant-sub">Splits, cash dividends, and ticker changes; Keys: [ex_date, ident]</div>
+                        <div class="quant-body">
+                            {% if db_info and db_info.ca_vars %}
+                            <div style="display: flex; flex-direction: column; gap: 0.4rem; max-height: 420px; overflow-y: auto;">
+                                {% for var in db_info.ca_vars %}
+                                <div class="quant-var-item">
+                                    <span class="quant-var-badge fvar-badge">action</span>
+                                    <span class="quant-var-name">{{ var }}</span>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            {% else %}
+                            <div style="color: var(--sub-color);">No corporate action variables.</div>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                </div>
             </div>
         </div>
 
