@@ -23,9 +23,8 @@ bp = Blueprint('api', __name__, url_prefix='/api')
 @bp.route('/get-last-pull', methods=['GET'])
 def get_last_pull():
     try:
-        cat = DataReader(DataManager.data_path)
-        snap = cat.latest_snapshot()
-        if snap is None or snap.is_empty():
+        snap = DataReader.return_latest_schwab_5m(fmt='polars')
+        if snap.is_empty():
             return {"status": "error", "message": "No data found in Lakehouse"}, 404
         drop_cols = [c for c in ('day', 'time', 'ts', 'is_backfilled') if c in snap.columns]
         pdf = snap.drop(drop_cols).to_pandas().set_index('ident').dropna(how='all')
@@ -37,7 +36,6 @@ def get_last_pull():
 @bp.route('/get-filtered-data', methods=['GET', 'POST'])
 def get_filtered_data():
     try:
-        cat = DataReader(DataManager.data_path)
         params = (request.get_json(silent=True) or {}) if request.method == 'POST' else request.args
 
         def _parse(keys):
@@ -58,7 +56,7 @@ def get_filtered_data():
         start_d = min(days) if days else None
         end_d = max(days) if days else None
 
-        q_df = cat.quotes(vars=qvars, ident=idents, start=start_d, end=end_d)
+        q_df = DataReader.return_schwab_5m(vars=qvars, ident=idents, start=start_d, end=end_d, fmt='polars')
         if days and not q_df.is_empty():
             q_df = q_df.filter(pl.col('day').dt.to_string('%Y-%m-%d').is_in(days))
         if times and not q_df.is_empty():

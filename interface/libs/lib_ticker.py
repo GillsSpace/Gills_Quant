@@ -7,14 +7,14 @@ from logic.DataManager import DataManager
 from logic.DataReader import DataReader
 
 
-def _get_5m_day_coverage(cat: DataReader, symbol_str: str) -> tuple[int, date | None, date | None]:
+def _get_5m_day_coverage(symbol_str: str) -> tuple[int, date | None, date | None]:
     """Returns `(total_days, max_day, max_rth_day)` with non-null positive `quote.mark` for `symbol_str`."""
     days_set: set[date] = set()
     rth_days_set: set[date] = set()
     scan_opts = pl.ScanCastOptions(
         datetime_cast=['millisecond-upcast', 'microsecond-downcast', 'nanosecond-downcast']
     )
-    for kind, path, excl in cat._resolve_5m_sources():
+    for kind, path, excl in DataReader._resolve_5m_sources():
         try:
             if kind == 'staging_dir':
                 ticks = sorted(path.glob('*.parquet'))
@@ -82,10 +82,9 @@ def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict
     if range_norm not in ('1D', '5D', '1M', '6M', '1Y', '5Y', 'ALL'):
         range_norm = '1Y'
 
-    cat = DataReader(DataManager.data_path)
-    p = cat.paths()
-    f_df = cat.fundamentals(idents=symbol_str)
-    u_df = cat.universe_1d(idents=symbol_str)
+    p = DataReader.paths()
+    f_df = DataReader.return_schwab_1d(idents=symbol_str, fmt='polars')
+    u_df = DataReader.return_tradingview_1d(idents=symbol_str, fmt='polars')
 
     bars_path = p['historic_daily'] / 'bars_1d.parquet'
     all_bars = pl.DataFrame()
@@ -102,7 +101,7 @@ def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict
             .sort('day')
         )
 
-    days_5m_count, max_5m_day, max_rth_5m_day = _get_5m_day_coverage(cat, symbol_str)
+    days_5m_count, max_5m_day, max_rth_5m_day = _get_5m_day_coverage(symbol_str)
 
     chart_dates: list[str] = []
     chart_prices: list[float] = []
@@ -114,7 +113,9 @@ def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict
         min_5m_days = {'1D': 1, '5D': 4, '1M': 15}[range_norm]
         s_5m = (anchor_5m_day - timedelta(days=lookback_days)).strftime('%Y-%m-%d')
         e_5m = anchor_5m_day.strftime('%Y-%m-%d')
-        q_sub = cat.quotes(vars=['quote.mark'], idents=symbol_str, start=s_5m, end=e_5m, rth=True)
+        q_sub = DataReader.return_schwab_5m(
+            vars=['quote.mark'], idents=symbol_str, start=s_5m, end=e_5m, rth=True, fmt='polars',
+        )
         if not q_sub.is_empty():
             q_sub = q_sub.filter(pl.col('quote.mark').is_not_null() & (pl.col('quote.mark') > 0))
         if not q_sub.is_empty() and (all_bars.is_empty() or q_sub['day'].n_unique() >= min_5m_days):
@@ -236,7 +237,7 @@ def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict
         if total_1d_days >= 20:
             try:
                 s_1y = (all_bars['day'][-1] - timedelta(days=365)).strftime('%Y-%m-%d')
-                p1d = cat.panel_historic(['close'], start=s_1y, idents=[symbol_str], adjust='total_return')
+                p1d = DataReader.build_panel_1d_historic(['close'], start=s_1y, idents=[symbol_str], adjust='total_return')
                 c_arr = p1d['close'][:, 0] if p1d['close'].size else []
                 c_arr = [float(x) for x in c_arr if not math.isnan(float(x)) and float(x) > 0]
                 if len(c_arr) >= 2:

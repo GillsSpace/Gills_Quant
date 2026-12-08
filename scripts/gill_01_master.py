@@ -19,7 +19,7 @@ if str(root_path) not in sys.path:
     sys.path.append(str(root_path))
 
 from logic.DataManager import DataManager as DM
-from logic.DataReader import db  # noqa: F401 (kept for inline price alerts)
+from logic.DataReader import DataReader as DR  # noqa: F401 (kept for inline price alerts)
 from logic.UniverseManager import UniverseManager as UM
 from logic.lib_clients import check_schwab_refresh_token
 from logic.lib_edgar import (
@@ -143,7 +143,7 @@ def run_tick():
 
     # 3. Custom Snippets & Price Alerts (use track_status=False for untracked ad-hoc jobs!)
     # Example:
-    # aapl = db.price("AAPL")
+    # aapl = DR.price("AAPL")
     # if aapl and aapl >= 250.0:
     #     send_ntfy_cooldown("aapl_250", "Price Alert", f"AAPL hit ${aapl:.2f}!", hours=24)
 

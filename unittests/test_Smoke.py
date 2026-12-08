@@ -31,7 +31,7 @@ class TestSmoke(unittest.TestCase):
             self.assertIn("schwab", resp.get_json())
 
     def test_datareader_ident_aliases_and_date_guard(self):
-        from logic.DataReader import DataReader, db
+        from logic.DataReader import DR, DataReader
 
         self.assertEqual(DataReader._resolve_ident_alias("AAPL", None), ["AAPL"])
         self.assertEqual(DataReader._resolve_ident_alias(None, ["AAPL", "MSFT"]), ["AAPL", "MSFT"])
@@ -40,11 +40,11 @@ class TestSmoke(unittest.TestCase):
 
         # Positional date mistakes should fail loudly with guidance
         with self.assertRaises(ValueError):
-            db.quotes("2026-12-07", "2026-12-07")
+            DR.return_schwab_5m("2026-12-07", "2026-12-07")
         with self.assertRaises(ValueError):
-            db.bars_1d("2026-12-07")
+            DR.return_schwab_1d_historic("2026-12-07")
         with self.assertRaises(ValueError):
-            db.panel("2026-12-07")
+            DR.build_panel_5m("2026-12-07")
 
     def test_safe_write_bars_1d_validation_and_backup(self):
         import shutil
@@ -96,12 +96,13 @@ class TestSmoke(unittest.TestCase):
         from pathlib import Path
         import numpy as np
         import polars as pl
-        from logic.DataReader import DataReader
+        from logic.DataReader import DR
         from logic.lib_parquet import QUOTES_5M_SCHEMA, atomic_write_parquet
 
         tmp = Path(tempfile.mkdtemp())
+        orig_reader_data_path = DR.data_path
         try:
-            # 1. Zero mark row in quotes_5m stays raw in quotes(), masked to NaN in panel(clean=True)
+            # 1. Zero mark row in quotes_5m stays raw in return_schwab_5m(), masked to NaN in build_panel_5m(clean=True)
             q_dir = tmp / "months" / "2026-12"
             q_dir.mkdir(parents=True, exist_ok=True)
             row = {k: None for k in QUOTES_5M_SCHEMA}
@@ -117,14 +118,14 @@ class TestSmoke(unittest.TestCase):
             q_df = pl.DataFrame([row], schema=QUOTES_5M_SCHEMA)
             atomic_write_parquet(q_df, q_dir / "quotes_5m.parquet")
 
-            reader = DataReader(tmp)
-            raw_q = reader.quotes(vars="quote.mark", ident="TEST", start="2026-12-07", end="2026-12-07")
+            DR.data_path = tmp
+            raw_q = DR.return_schwab_5m(vars="quote.mark", ident="TEST", start="2026-12-07", end="2026-12-07", fmt="polars")
             self.assertEqual(float(raw_q["quote.mark"][0]), 0.0)
 
-            p_clean = reader.panel("quote.mark", start="2026-12-07", end="2026-12-07", idents=["TEST"], adjust=False, clean=True)
+            p_clean = DR.build_panel_5m("quote.mark", start="2026-12-07", end="2026-12-07", idents=["TEST"], adjust=False, clean=True)
             self.assertTrue(np.isnan(p_clean.to_numpy("quote.mark")[0, 0]))
 
-            p_raw = reader.panel("quote.mark", start="2026-12-07", end="2026-12-07", idents=["TEST"], adjust=False, clean=False)
+            p_raw = DR.build_panel_5m("quote.mark", start="2026-12-07", end="2026-12-07", idents=["TEST"], adjust=False, clean=False)
             self.assertEqual(float(p_raw.to_numpy("quote.mark")[0, 0]), 0.0)
 
             # 2. Comparative period_end rows under same accn collapse when latest_period_only=True
@@ -138,13 +139,14 @@ class TestSmoke(unittest.TestCase):
             })
             atomic_write_parquet(ed_df, q_dir / "edgar_filings.parquet")
 
-            ed_latest = reader.edgar_filings(ident="MSFT", latest_period_only=True)
+            ed_latest = DR.return_edgar(ident="MSFT", latest_period_only=True, fmt="polars")
             self.assertEqual(ed_latest.height, 1)
             self.assertEqual(ed_latest["period_end"][0], date(2026, 9, 30))
 
-            ed_all = reader.edgar_filings(ident="MSFT", latest_period_only=False)
+            ed_all = DR.return_edgar(ident="MSFT", latest_period_only=False, fmt="polars")
             self.assertEqual(ed_all.height, 2)
         finally:
+            DR.data_path = orig_reader_data_path
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_ticker_range_payload_removed_and_partial_5m(self):

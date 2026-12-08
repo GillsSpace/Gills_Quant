@@ -11,7 +11,7 @@ Lean operating guide for coding agents. Keep context small, edits minimal, and c
 ## 2. Repo Map (Where Everything Lives)
 - `scripts/gill_01_master.py`: Single-file cron/daemon loop (`--daemon` via `gills_quant_master.service`).
 - `logic/` Drivers (`UpperCase`):
-  - `DataReader.py` (`db`, `DataReader`, `Panel`): Parquet Lakehouse reader (`quotes()`, `bars_1d()`, `fundamentals()`, `edgar_filings()`, `corporate_actions()`, `universe_1d()`, `panel()`, `panel_historic()`, `price()`).
+  - `DataReader.py` (`DR`, `DataReader`, `Panel`): Pure static Parquet Lakehouse reader (`return_schwab_5m()`, `return_schwab_1d()`, `return_schwab_1d_historic()`, `return_tradingview_1d()`, `return_edgar()`, `return_actions()`, `return_latest_schwab_5m()`, `build_panel_5m()`, `build_panel_1d()`, `build_panel_1d_historic()`, `price()`).
   - `DataManager.py`: 5m tick ingestion, fundamentals, corporate actions, compaction, gap backfill, inventory (`available_days('5m'|'1d')`, `available_idents()`).
   - `UniverseManager.py`: TradingView scanner -> `universes/u00.csv` & `universe_1d.parquet`.
 - `logic/` Pure Libraries (`lib_*`):
@@ -23,7 +23,7 @@ Lean operating guide for coding agents. Keep context small, edits minimal, and c
 - `secrets/` (git-ignored): `config.json` (IPs, ports, Ntfy/Healthchecks), `keys.json`, `tokens.db`. Never print or commit secrets.
 
 ## 3. Design & Operational Rules
-- **Keep user-facing code simple**: Plain top-to-bottom Python (`db.price(...)`, `run_daily(...)`, `send_ntfy_cooldown(...)`). No magic `ctx` wrappers, no extra folders. Tuck heavy plumbing inside `logic/lib_*`.
+- **Keep user-facing code simple**: Plain top-to-bottom Python (`DR.price(...)`, `run_daily(...)`, `send_ntfy_cooldown(...)`). No magic `ctx` wrappers, no extra folders. Tuck heavy plumbing inside `logic/lib_*`.
 - **No `data/` clutter**: Dashboard/docs caches go in `interface/cache/` only.
 - **24/7 quote ingestion**: Keep 5m quote collection running 24/7; use `lib_time.py` (`XNYS`) for market-hours/trading-day logic.
 - **Explain auxiliary edits**: Briefly state the rationale for any unrequested/helper edits.

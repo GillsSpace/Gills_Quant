@@ -14,7 +14,7 @@ graph TD
     DockerHub["Docker: token-hub (FastAPI :8000)"] -->|"POST /update-token"| Secrets["secrets/tokens.db (OAuth Token DB)"]
     
     subgraph DomainModules ["Pure Domain Modules (UpperCase Drivers & lib_* Libraries)"]
-        DR["logic/DataReader.py - Ergonomic Lakehouse Reader (db, Panel)"]
+        DR["logic/DataReader.py - Static Lazy Reader & Tiered Panel (DR, Panel)"]
         DM["logic/DataManager.py - Ingestion, Compaction & Inventory Driver"]
         UM["logic/UniverseManager.py - Universe Engine"]
         Parq["logic/lib_parquet.py - Atomic Parquet & SHA256 Engine"]
@@ -55,7 +55,7 @@ Every module in `logic/` follows a strict two-tier naming convention (`UpperCase
 
 | Module File | Primary Purpose & Key Functions |
 | :--- | :--- |
-| **`logic/DataReader.py`** | **Lakehouse Query & Matrix Driver (`db`, `DataReader`, `Panel`)**: Column-pruned Polars/NumPy reader across `staging/`, `months/`, and `historic_daily/`. Key methods: `db.quotes()`, `db.fundamentals()`, `db.edgar_filings()`, `db.corporate_actions()`, `db.universe_1d()`, `db.bars_1d()`, `db.panel()`, `db.panel_historic()`, `db.fetch_daily_live()`. |
+| **`logic/DataReader.py`** | **Lakehouse Query & Matrix Driver (`DR`, `DataReader`, `Panel`)**: Pure `@staticmethod`, lazy-by-default (`fmt='lazy'|'polars'|'pandas'`) reader across `staging/`, `months/`, and `historic_daily/`. Key methods: `DR.return_schwab_5m()`, `DR.return_schwab_1d()`, `DR.return_schwab_1d_historic()`, `DR.return_tradingview_1d()`, `DR.return_edgar()`, `DR.return_actions()`, `DR.return_latest_schwab_5m()`, `DR.build_panel_5m()`, `DR.build_panel_1d()`, `DR.build_panel_1d_historic()`, `DR.fetch_daily_live()`. |
 | **`logic/DataManager.py`** | **Ingestion, Compaction & Inventory Driver**: Orchestrates atomic 5m staging ticks, daily fundamentals, corporate action enrichment, EOD daily bar appends, `compact_staging_days()`, `compact_month()`, intraday gap backfills, and `available_days('5m'|'1d')`. |
 | **`logic/UniverseManager.py`** | **Universe Engine**: Scans TradingView criteria (auto-sharding across exchanges when `>10,000` symbols) to regenerate `universes/u00.csv`, `universes/u00_long.csv`, and daily `universe_1d.parquet` snapshots. |
 | **`logic/lib_parquet.py`** | **Parquet Lakehouse Engine**: Canonical schemas (`46` `qVar`s, `83` `fVar`s), extended-hours `0.0` sentinel sanitization, `bar_volume_5m` delta computation, bounded-RAM symbol-batch streaming compaction, actual-price candle un-adjustment, and `SHA256SUMS` manifests. |
@@ -83,7 +83,7 @@ Active and historical data is stored in the **Unified Parquet Lakehouse** (Zstd-
 ### How to Access Data in Code:
 
 ```python
-from logic.DataReader import db
+from logic.DataReader import DR
 from logic.DataManager import DataManager as DM
 
 # 1. Inspect available days in 5m vs 1d store
@@ -91,18 +91,22 @@ days_5m = DM.available_days('5m')
 days_1d = DM.available_days('1d')
 
 # 2. Single-variable 5m intraday Panel -> NumPy / Polars / Pandas / xarray
-mark = db.panel("quote.mark", start="2026-08-01", end="2026-08-31", idents=["AAPL", "MSFT", "NVDA"], rth=True)
+mark = DR.build_panel_5m("quote.mark", start="2026-08-01", end="2026-08-31", idents=["AAPL", "MSFT", "NVDA"], rth=True)
 arr = mark.to_numpy()      # 2D np.ndarray (n_timestamps, n_symbols)
 df_wide = mark.to_polars() # Polars DataFrame with 'ts' + symbol columns
 
-# 3. Multi-variable aligned 5m + 1d + PIT EDGAR panel
-p = db.panel(["quote.mark", "bar_volume_5m", "fundamental.peRatio", "fundamental.roe"],
-             start="2026-08-01", end="2026-08-31", idents=["AAPL", "NVDA"], freq="15m")
+# 3. Multi-variable aligned 5m + 1d + TradingView + PIT EDGAR panel
+p = DR.build_panel_5m(["quote.mark", "bar_volume_5m", "fundamental.peRatio", "sector", "fundamental.roe"],
+                      start="2026-08-01", end="2026-08-31", idents=["AAPL", "NVDA"], freq="15m")
 vwap_proxy = p["quote.mark"] * p["bar_volume_5m"]
 
-# 4. 20-year daily bars + 18-year PIT SEC EDGAR fundamentals
-p1d = db.panel_historic(["close", "volume", "fundamental.revenue", "fundamental.roe"],
-                  start="2010-01-01", idents=["AAPL", "MSFT"], adjust="total_return", edgar_period="Q")
+# 4. Daily-resolution recent panel (Schwab 1d + TradingView 1d + EDGAR + Actions)
+d1 = DR.build_panel_1d(["fundamental.peRatio", "sector", "market_cap_basic", "tv.close", "fundamental.roe"],
+                       start="2026-12-01", idents=["AAPL", "NVDA"])
+
+# 5. 20-year daily bars + 18-year PIT SEC EDGAR fundamentals
+p1d = DR.build_panel_1d_historic(["close", "volume", "fundamental.revenue", "fundamental.roe"],
+                                 start="2010-01-01", idents=["AAPL", "MSFT"], adjust="total_return", edgar_period="Q")
 ```
 
 ### Storage Directory Layout:

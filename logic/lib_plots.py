@@ -110,17 +110,20 @@ def plot_range(
     Plots a multi-day range from the Parquet Lakehouse (`DataReader`) at either
     intraday (`'5m'`, `'15m'`, `'30m'`, `'1h'`) or daily (`'1d'`) resolution.
     """
-    from logic.DataReader import db as default_db
+    from logic.DataReader import BAR_1D_VAR_SET, DataReader
 
-    dr = reader or catalog or default_db
+    dr = reader or catalog or DataReader
     target_arg = ident if ident is not None else idents
     target_idents = [target_arg] if isinstance(target_arg, str) else list(target_arg)
 
     if freq == '1d':
-        p = dr.panel_historic(vars=[var], start=start_day, end=end_day, idents=target_idents, adjust=adjust)
+        if var in BAR_1D_VAR_SET:
+            p = dr.build_panel_1d_historic(vars=[var], start=start_day, end=end_day, idents=target_idents, adjust=adjust)
+        else:
+            p = dr.build_panel_1d(vars=[var], start=start_day, end=end_day, idents=target_idents, adjust=adjust)
         x_dates = [datetime.strptime(str(d)[:10], '%Y-%m-%d') for d in p.days]
     else:
-        p = dr.panel(
+        p = dr.build_panel_5m(
             vars=[var],
             start=start_day,
             end=end_day,

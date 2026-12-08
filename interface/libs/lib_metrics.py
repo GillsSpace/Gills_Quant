@@ -19,8 +19,7 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
     Computes and caches per-day Lakehouse telemetry strictly inside `interface/cache/daily_metrics.parquet`
     (keeping `data/` 100% free of dashboard cache files).
     """
-    cat = DataReader(DataManager.data_path)
-    all_days = cat.available_days()
+    all_days = DataReader.available_days()
     if not all_days:
         return {}
 
@@ -52,9 +51,11 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
     missing_days = [d for d in chronological_days if d not in cache or d in refresh_set]
 
     if missing_days:
-        all_idents = cat.available_idents(start=chronological_days[0], end=chronological_days[-1])
+        all_idents = DataReader.available_idents(start=chronological_days[0], end=chronological_days[-1])
         total_tickers = max(len(all_idents), 1)
-        f_df = cat.fundamentals(vars=['quote.closePrice'], start=min(missing_days), end=max(missing_days))
+        f_df = DataReader.return_schwab_1d(
+            vars=['quote.closePrice'], start=min(missing_days), end=max(missing_days), fmt='polars',
+        )
         close_by_day: dict[str, int] = {}
         if not f_df.is_empty() and 'quote.closePrice' in f_df.columns:
             grp_f = (
@@ -66,7 +67,9 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
                 close_by_day[r['day'].strftime('%Y-%m-%d')] = int(r['cnt'])
 
         for d in missing_days:
-            q_day = cat.quotes(vars=['quote.mark', 'extended.mark', 'reference.htbRate'], day=d)
+            q_day = DataReader.return_schwab_5m(
+                vars=['quote.mark', 'extended.mark', 'reference.htbRate'], day=d, fmt='polars',
+            )
             if q_day.is_empty():
                 cache[d] = {
                     'close_prices': close_by_day.get(d, 0),
@@ -119,11 +122,10 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
 
 def get_parquet_database_info() -> dict | None:
     """Fast Database Explorer metrics backed by `interface/cache/daily_metrics.parquet`."""
-    cat = DataReader(DataManager.data_path)
-    if not cat.has_parquet_data():
+    if not DataReader.has_parquet_data():
         return None
 
-    all_days = cat.available_days()
+    all_days = DataReader.available_days()
     if not all_days:
         return None
 
@@ -132,7 +134,7 @@ def get_parquet_database_info() -> dict | None:
     today_str = chronological_days[-1]
     yesterday_str = chronological_days[-2] if len(chronological_days) > 1 else today_str
 
-    all_idents = cat.available_idents(start=chronological_days[0], end=chronological_days[-1])
+    all_idents = DataReader.available_idents(start=chronological_days[0], end=chronological_days[-1])
     total_tickers = max(len(all_idents), 1)
     cache = refresh_daily_metrics_cache()
 
@@ -169,7 +171,7 @@ def get_parquet_database_info() -> dict | None:
         st = cache.get(d_str, {})
         mt = int(st.get('mark_tickers', 0))
         cp = int(st.get('close_prices', 0))
-        ca_df = cat.corporate_actions(start=d_str, end=d_str)
+        ca_df = DataReader.return_actions(start=d_str, end=d_str, fmt='polars')
         div_ev = int(ca_df.filter(pl.col('corporate.divAmount').is_not_null() & (pl.col('corporate.divAmount') > 0)).height) if not ca_df.is_empty() else 0
         spl_ev = int(ca_df.filter(pl.col('corporate.splitRatio').is_not_null() & (pl.col('corporate.splitRatio') != 1.0)).height) if not ca_df.is_empty() else 0
 
@@ -195,7 +197,7 @@ def get_parquet_database_info() -> dict | None:
             'split_events': spl_ev,
         }
 
-    p = cat.paths()
+    p = DataReader.paths()
     months_dirs = sorted([m for m in p['months'].iterdir() if m.is_dir()]) if p['months'].exists() else []
     staging_dirs = [s for s in p['staging'].iterdir() if s.is_dir()] if p['staging'].exists() else []
     months_bytes = sum(

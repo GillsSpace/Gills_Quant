@@ -10,11 +10,10 @@ from logic.lib_time import now_et
 
 def get_dashboard_stats() -> dict | None:
     """Calculates operational dashboard statistics for the homepage from the Parquet Lakehouse."""
-    cat = DataReader(DataManager.data_path)
-    snap = cat.latest_snapshot()
-    days = cat.available_days()
-    idents = cat.available_idents()
-    if snap is None or snap.is_empty():
+    snap = DataReader.return_latest_schwab_5m(fmt='polars')
+    days = DataReader.available_days()
+    idents = DataReader.available_idents()
+    if snap.is_empty():
         return None
 
     stats = {

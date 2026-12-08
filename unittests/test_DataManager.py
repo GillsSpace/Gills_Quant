@@ -36,6 +36,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.test_dir = Path(tempfile.mkdtemp())
 
         self.orig_data_path = DataManager.data_path
+        self.orig_reader_data_path = DataReader.data_path
         self.orig_staging_path = DataManager.staging_path
         self.orig_months_path = DataManager.months_path
         self.orig_historic_daily_path = DataManager.historic_daily_path
@@ -62,13 +63,14 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
 
         DataManager.ensure_dirs()
         self.dm = DataManager()
-        self.cat = DataReader(DataManager.data_path)
+        DataReader.data_path = DataManager.data_path
 
     def tearDown(self):
         self.gen_csv_patcher.stop()
         self.update_status_patcher.stop()
 
         DataManager.data_path = self.orig_data_path
+        DataReader.data_path = self.orig_reader_data_path
         DataManager.staging_path = self.orig_staging_path
         DataManager.months_path = self.orig_months_path
         DataManager.historic_daily_path = self.orig_historic_daily_path
@@ -181,7 +183,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertIn("FAKE_SYM_99", sym_log.read_text())
 
         # Verify extended.mark == 0.0 (quoteTime == 0) sanitized to null on AAPL, kept 52.10 on TQQQ
-        q_df = self.cat.quotes(day="2026-08-14")
+        q_df = DataReader.return_schwab_5m(day="2026-08-14", fmt="polars")
         aapl_0935 = q_df.filter((pl.col("ident") == "AAPL") & (pl.col("time") == "09:35")).row(0, named=True)
         tqqq_0935 = q_df.filter((pl.col("ident") == "TQQQ") & (pl.col("time") == "09:35")).row(0, named=True)
         self.assertIsNone(aapl_0935["extended.mark"])
@@ -196,7 +198,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertTrue((m_dir / "SHA256SUMS").exists())
 
         # Verify Panel ergonomics (.to_polars(), .to_pandas(), .to_numpy(), .to_xarray(), .slice_window())
-        p = self.cat.panel(["quote.mark", "bar_volume_5m"], start="2026-08-14", end="2026-08-14", adjust=False)
+        p = DataReader.build_panel_5m(["quote.mark", "bar_volume_5m"], start="2026-08-14", end="2026-08-14", adjust=False)
         self.assertEqual(p["quote.mark"].shape, (2, 2))
         self.assertEqual(p.to_polars("quote.mark").shape, (2, 3))
         self.assertEqual(p.to_pandas("quote.mark").shape, (2, 2))
@@ -237,7 +239,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertTrue(DataManager.has_fundamental_data("2026-08-15"))
 
         # Unseen exchange 'F' logged AND preserved as 'F' (not NaN!)
-        f_stored = self.cat.fundamentals(ident="FOR_SYM", start="2026-08-15", end="2026-08-15")
+        f_stored = DataReader.return_schwab_1d(ident="FOR_SYM", start="2026-08-15", end="2026-08-15", fmt="polars")
         self.assertEqual(f_stored["reference.exchange"][0], "F")
         self.assertEqual(f_stored["reference.fsiCode"][0], "D")
         current_month = datetime.now().strftime('%m_%Y')
@@ -249,7 +251,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         with patch("logic.lib_clients.create_client_alpaca_corporate_actions", side_effect=Exception("Alpaca down")):
             DataManager.save_corporate_actions_for_day("2026-08-15")
 
-        ca_df = self.cat.corporate_actions(ident="AAPL", start="2026-08-15", end="2026-08-15")
+        ca_df = DataReader.return_actions(ident="AAPL", start="2026-08-15", end="2026-08-15", fmt="polars")
         self.assertEqual(len(ca_df), 1)
         self.assertAlmostEqual(ca_df["corporate.divAmount"][0], 0.50)
 
@@ -262,7 +264,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
             mock_ac_fn.return_value = mock_ac
             DataManager.save_corporate_actions_for_day("2026-08-16")
 
-        ca_sp = self.cat.corporate_actions(ident="AAPL", start="2026-08-16", end="2026-08-16")
+        ca_sp = DataReader.return_actions(ident="AAPL", start="2026-08-16", end="2026-08-16", fmt="polars")
         self.assertAlmostEqual(ca_sp["corporate.splitRatio"][0], 1.05)
 
     # -------------------------------------------------------------------------
@@ -295,7 +297,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         n_appended = ps.append_daily_bars_from_quotes("2026-12-02", eod_quotes, data_path=DataManager.data_path)
         self.assertEqual(n_appended, 1)
 
-        p1d = self.cat.panel_historic(["close", "volume"], start="2006-01-01", end="2026-12-03", adjust="none")
+        p1d = DataReader.build_panel_1d_historic(["close", "volume"], start="2006-01-01", end="2026-12-03", adjust="none")
         self.assertEqual(p1d["close"].shape, (3, 1))
         self.assertAlmostEqual(float(p1d["close"][0, 0]), 91.12, places=2)
         self.assertAlmostEqual(float(p1d["close"][2, 0]), 350.95, places=2)
@@ -441,7 +443,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertEqual(stats["num_idents"], 2)
         self.assertEqual(len(DataManager.available_days("5m")), 3)
 
-        p_5m = self.cat.panel(["quote.mark"], start="2026-11-10", end="2026-11-12", rth=False, adjust=False)
+        p_5m = DataReader.build_panel_5m(["quote.mark"], start="2026-11-10", end="2026-11-12", rth=False, adjust=False)
         ds_compat = p_5m.to_xarray()
         self.assertIn("quote.mark", ds_compat.data_vars)
         ds_compat.close()
@@ -527,7 +529,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
 
         # Compact day and verify 00:00 kept 1,500 and 04:00 recorded 4,200
         ps.compact_day("2026-12-07", data_path=DataManager.data_path, prune_old_staging=False)
-        q_dec7 = self.cat.quotes(day="2026-12-07", ident="AAPL").sort("time")
+        q_dec7 = DataReader.return_schwab_5m(day="2026-12-07", ident="AAPL", fmt="polars").sort("time")
         vol_by_time = {r["time"]: r["bar_volume_5m"] for r in q_dec7.iter_rows(named=True)}
         self.assertEqual(vol_by_time["00:00"], 1_500)
         self.assertEqual(vol_by_time["04:00"], 4_200)
@@ -535,7 +537,7 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         # Verify Black Friday half-day (2026-11-27) snapshots at 13:15 ET, while Thanksgiving (2026-11-26) is skipped
         DataManager.save_qVar_data("2026-11-26", "16:15")
         DataManager.save_qVar_data("2026-11-27", "13:15")
-        b_df = self.cat.bars_1d(ident="AAPL")
+        b_df = DataReader.return_schwab_1d_historic(ident="AAPL", fmt="polars")
         days_saved = [d.strftime("%Y-%m-%d") for d in b_df["day"].to_list()]
         self.assertIn("2026-12-07", days_saved)
         self.assertIn("2026-11-27", days_saved)
@@ -550,27 +552,27 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
 
         # Daily / non-intraday freq on 5m quotes must raise ValueError
         with self.assertRaises(ValueError):
-            self.cat.quotes(day="2026-08-14", freq="1d")
+            DataReader.return_schwab_5m(day="2026-08-14", freq="1d", fmt="polars")
         with self.assertRaises(ValueError):
-            self.cat.quotes(day="2026-08-14", freq="1w")
+            DataReader.return_schwab_5m(day="2026-08-14", freq="1w", fmt="polars")
         with self.assertRaises(ValueError):
-            self.cat.quotes(day="2026-08-14", freq="7m")
+            DataReader.return_schwab_5m(day="2026-08-14", freq="7m", fmt="polars")
 
         # Polars duration resampling ('15m', '1h')
-        q_15m = self.cat.quotes(day="2026-08-14", rth=True, freq="15m")
+        q_15m = DataReader.return_schwab_5m(day="2026-08-14", rth=True, freq="15m", fmt="polars")
         self.assertEqual(q_15m["time"].to_list(), ["09:30", "12:00", "12:15", "13:00", "15:00", "15:30"])
-        q_1h = self.cat.quotes(day="2026-08-14", rth=True, freq="1h")
+        q_1h = DataReader.return_schwab_5m(day="2026-08-14", rth=True, freq="1h", fmt="polars")
         self.assertEqual(q_1h["time"].to_list(), ["12:00", "13:00", "15:00"])
 
         # rth=True with explicit start_time / end_time overrides 09:30..16:00 clock bounds
-        q_midday = self.cat.quotes(day="2026-08-14", rth=True, start_time="12:00", end_time="15:00")
+        q_midday = DataReader.return_schwab_5m(day="2026-08-14", rth=True, start_time="12:00", end_time="15:00", fmt="polars")
         self.assertEqual(q_midday["time"].to_list(), ["12:00", "12:15", "13:00", "15:00"])
 
         # asset_type validation rejects unknown values
         with self.assertRaises(ValueError):
-            self.cat.available_idents(asset_type="crypto")
+            DataReader.available_idents(asset_type="crypto")
         with self.assertRaises(ValueError):
-            self.cat.panel(["quote.mark"], asset_type="bonds")
+            DataReader.build_panel_5m(["quote.mark"], asset_type="bonds")
 
         # XNYS calendar RTH filtering: excludes Thanksgiving holiday (2026-11-26) & caps Black Friday half-day (2026-11-27) at 13:00
         for d_str in ("2026-11-26", "2026-11-27"):
@@ -578,18 +580,164 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
                 mock_raw.return_value = (pl.DataFrame([{"ident": "AAPL", "quote.mark": 220.0}]), [])
                 DataManager.save_qVar_data(d_str, t_str)
 
-        q_nov = self.cat.quotes(idents="AAPL", start="2026-11-26", end="2026-11-27", rth=True)
+        q_nov = DataReader.return_schwab_5m(idents="AAPL", start="2026-11-26", end="2026-11-27", rth=True, fmt="polars")
         nov_pairs = [(d.strftime("%Y-%m-%d"), t) for d, t in zip(q_nov["day"].to_list(), q_nov["time"].to_list())]
         self.assertEqual(nov_pairs, [("2026-11-27", "10:00"), ("2026-11-27", "13:00")])
 
-        # panel(..., adjust='split') works uniformly alongside bool adjust
-        p_split = self.cat.panel(["quote.mark"], start="2026-08-14", end="2026-08-14", idents=["AAPL"], adjust="split")
+        # build_panel_5m(..., adjust='split') works uniformly alongside bool adjust
+        p_split = DataReader.build_panel_5m(["quote.mark"], start="2026-08-14", end="2026-08-14", idents=["AAPL"], adjust="split")
         self.assertEqual(p_split.shape[1], 1)
 
         # month_needs_compaction detects uncompacted staging/daily and clears once compacted
         self.assertTrue(DataManager.month_needs_compaction(2026, 8))
         DataManager.compact_month(month=8, year=2026, overwrite_existing=True)
         self.assertFalse(DataManager.month_needs_compaction(2026, 8))
+
+    @patch("logic.DataManager.UM.return_universe_quotes_raw")
+    def test_lazy_format_and_tiered_panel_resolution_guardrails(self, mock_raw):
+        """Verifies fmt=('lazy'|'polars'|'pandas') on all 7 readers and tiered build_panel_* resolution."""
+        import pandas as pd
+        from logic.DataReader import DR
+
+        # Seed minimal data across all 7 tables
+        mock_raw.return_value = (pl.DataFrame([{
+            "ident": "AAPL",
+            "quote.mark": 250.0,
+            "quote.closePrice": 248.0,
+            "quote.totalVolume": 1_000_000,
+            "fundamental.peRatio": 30.0,
+            "assetSubType": "COE",
+            "reference.exchange": "Q",
+        }]), [])
+        DataManager.save_qVar_data("2026-08-14", "10:00")
+        DataManager.save_fVar_data("2026-08-14")
+
+        tv_dir = DataManager.data_path / "months" / "2026-08"
+        tv_dir.mkdir(parents=True, exist_ok=True)
+        ps.atomic_write_parquet(
+            pl.DataFrame({
+                "day": [date(2026, 8, 14)],
+                "ident": ["AAPL"],
+                "ticker_tv": ["NASDAQ:AAPL"],
+                "type": ["stock"],
+                "exchange": ["NASDAQ"],
+                "sector": ["Electronic Technology"],
+                "industry": ["Telecommunications Equipment"],
+                "close": [248.5],
+                "average_volume_30d_calc": [40_000_000.0],
+                "market_cap_basic": [3.5e12],
+            }),
+            tv_dir / "universe_1d.parquet",
+        )
+        ps.atomic_write_parquet(
+            pl.DataFrame({
+                "day": [date(2026, 8, 14)],
+                "ident": ["AAPL"],
+                "open": [247.0],
+                "high": [251.0],
+                "low": [246.5],
+                "close": [248.0],
+                "volume": [35_000_000],
+                "source": ["schwab_quotes_eod"],
+            }).cast(ps.BARS_1D_SCHEMA),
+            DataManager.data_path / "historic_daily" / "bars_1d.parquet",
+        )
+        ps.atomic_write_parquet(
+            pl.DataFrame({
+                "ex_date": [date(2026, 8, 14)],
+                "payable_date": [None],
+                "declaration_date": [None],
+                "ident": ["AAPL"],
+                "action_type": ["cash_dividend"],
+                "corporate.splitRatio": [None],
+                "corporate.divAmount": [0.25],
+                "dividend_type": ["CD"],
+                "new_symbol": [None],
+                "source": ["schwab"],
+            }).cast(ps.CORPORATE_ACTIONS_SCHEMA),
+            tv_dir / "corporate_actions.parquet",
+        )
+        ed_df = pl.DataFrame({
+            "ident": ["AAPL"],
+            "cik": ["0000320193"],
+            "accn": ["0000320193-26-001"],
+            "form": ["10-Q"],
+            "period_type": ["Q"],
+            "fy": [2026],
+            "fp": ["Q3"],
+            "filed_date": [date(2026, 8, 1)],
+            "period_end": [date(2026, 6, 30)],
+            "fundamental.revenue": [9.4e10],
+        })
+        ps.atomic_write_parquet(ed_df, tv_dir / "edgar_filings.parquet")
+        ps.atomic_write_parquet(ed_df, DataManager.data_path / "historic_daily" / "edgar_filings_all.parquet")
+
+        # 1. All 7 return_* methods default to pl.LazyFrame and support 'polars' and 'pandas'
+        calls = [
+            lambda **kw: DR.return_schwab_5m(day="2026-08-14", **kw),
+            lambda **kw: DR.return_schwab_1d(start="2026-08-14", end="2026-08-14", **kw),
+            lambda **kw: DR.return_schwab_1d_historic(start="2026-08-14", end="2026-08-14", **kw),
+            lambda **kw: DR.return_tradingview_1d(start="2026-08-14", end="2026-08-14", **kw),
+            lambda **kw: DR.return_edgar(ident="AAPL", **kw),
+            lambda **kw: DR.return_actions(ident="AAPL", **kw),
+            lambda **kw: DR.return_latest_schwab_5m(**kw),
+        ]
+        for fn in calls:
+            self.assertIsInstance(fn(), pl.LazyFrame)
+            self.assertIsInstance(fn(fmt="polars"), pl.DataFrame)
+            self.assertIsInstance(fn(fmt="pandas"), pd.DataFrame)
+            with self.assertRaises(ValueError):
+                fn(fmt="arrow")
+
+        # 2. build_panel_5m accepts 5m + Schwab 1d + TradingView 1d + bars_1d + EDGAR + actions together
+        p5 = DR.build_panel_5m(
+            ["quote.mark", "fundamental.peRatio", "sector", "tv.close", "close", "fundamental.revenue", "corporate.divAmount"],
+            start="2026-08-14",
+            end="2026-08-14",
+            idents=["AAPL"],
+            adjust=False,
+        )
+        self.assertEqual(p5.shape, (1, 1))
+        self.assertAlmostEqual(float(p5["quote.mark"][0, 0]), 250.0)
+        self.assertAlmostEqual(float(p5["fundamental.peRatio"][0, 0]), 30.0)
+        self.assertEqual(p5["sector"][0, 0], "Electronic Technology")
+        self.assertAlmostEqual(float(p5["tv.close"][0, 0]), 248.5)
+        self.assertAlmostEqual(float(p5["close"][0, 0]), 248.0)
+        self.assertAlmostEqual(float(p5["fundamental.revenue"][0, 0]), 9.4e10)
+        self.assertAlmostEqual(float(p5["corporate.divAmount"][0, 0]), 0.25)
+
+        # 3. build_panel_1d combines daily-or-coarser sources and rejects 5m-only variables
+        p1 = DR.build_panel_1d(
+            ["fundamental.peRatio", "sector", "market_cap_basic", "tv.close", "close", "fundamental.revenue", "corporate.divAmount"],
+            start="2026-08-14",
+            end="2026-08-14",
+            idents=["AAPL"],
+            adjust=False,
+        )
+        self.assertEqual(p1.shape, (1, 1))
+        self.assertEqual(p1["sector"][0, 0], "Electronic Technology")
+        self.assertAlmostEqual(float(p1["market_cap_basic"][0, 0]), 3.5e12)
+        self.assertAlmostEqual(float(p1["tv.close"][0, 0]), 248.5)
+        self.assertAlmostEqual(float(p1["close"][0, 0]), 248.0)
+        self.assertAlmostEqual(float(p1["fundamental.revenue"][0, 0]), 9.4e10)
+        with self.assertRaises(ValueError):
+            DR.build_panel_1d(["quote.mark"], start="2026-08-14", end="2026-08-14", idents=["AAPL"])
+        with self.assertRaises(ValueError):
+            DR.build_panel_1d(["bar_volume_5m"], start="2026-08-14", end="2026-08-14", idents=["AAPL"])
+
+        # 4. build_panel_1d_historic accepts bars + EDGAR + actions + TV/Schwab overlays, rejects 5m-only variables
+        ph = DR.build_panel_1d_historic(
+            ["close", "fundamental.revenue", "sector", "corporate.divAmount"],
+            start="2026-08-01",
+            end="2026-08-31",
+            idents=["AAPL"],
+            adjust="none",
+        )
+        self.assertEqual(ph.shape, (1, 1))
+        self.assertEqual(ph["sector"][0, 0], "Electronic Technology")
+        self.assertAlmostEqual(float(ph["corporate.divAmount"][0, 0]), 0.25)
+        with self.assertRaises(ValueError):
+            DR.build_panel_1d_historic(["quote.mark"], start="2026-08-01", end="2026-08-31", idents=["AAPL"])
 
 
 if __name__ == "__main__":

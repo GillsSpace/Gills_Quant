@@ -384,9 +384,8 @@ class DataManager:
                         if ps.compact_day(s_dir.name, data_path=DataManager.data_path) is not None:
                             days_compacted += 1
 
-        cat = DataReader(DataManager.data_path)
-        days = cat.available_days()
-        idents = cat.available_idents()
+        days = DataReader.available_days()
+        idents = DataReader.available_idents()
         return {
             'days_compacted': days_compacted,
             'num_days_after': len(days),
@@ -421,20 +420,19 @@ class DataManager:
     @staticmethod
     def available_days(freq: str = '5m', start: str | None = None, end: str | None = None) -> list[str]:
         """Returns sorted available date strings (`YYYY-MM-DD`) for `'5m'` or `'1d'` store."""
-        return DataReader(DataManager.data_path).available_days(freq=freq, start=start, end=end)
+        return DataReader.available_days(freq=freq, start=start, end=end)
 
     @staticmethod
     def available_idents(start: str | None = None, end: str | None = None, asset_type: str = 'all') -> list[str]:
         """Returns sorted available ticker symbols filtered by date span and `asset_type`."""
-        return DataReader(DataManager.data_path).available_idents(start=start, end=end, asset_type=asset_type)
+        return DataReader.available_idents(start=start, end=end, asset_type=asset_type)
 
     @staticmethod
     def return_db_stats() -> dict | None:
-        cat = DataReader(DataManager.data_path)
-        if not cat.has_parquet_data():
+        if not DataReader.has_parquet_data():
             return None
-        days = cat.available_days()
-        idents = cat.available_idents()
+        days = DataReader.available_days()
+        idents = DataReader.available_idents()
         try:
             u_size = len(UM.return_universe_list(DataManager.master_universe))
         except Exception:
@@ -560,8 +558,7 @@ class DataManager:
         recovers corporate actions and missed SEC EDGAR filings across the gap, and optionally recovers
         5-minute intraday bars via Schwab's 6.5-month 5m price_history endpoint.
         """
-        cat = DataReader(DataManager.data_path)
-        existing_days = set(cat.available_days())
+        existing_days = set(DataReader.available_days())
         current_date = now_et().date()
         first_curr = current_date.replace(day=1)
         last_prev = first_curr - timedelta(days=1)
