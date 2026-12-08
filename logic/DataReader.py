@@ -1081,7 +1081,7 @@ class DataReader:
         On-demand helper to pull up to 20+ years of daily OHLCV directly from Schwab
         for any ad-hoc ticker (even outside u00), optionally un-adjusting splits via Polygon.
         """
-        from logic.lib_clients import create_client_schwab, fetch_polygon_splits
+        from logic.lib_clients import create_client_schwab, fetch_polygon_dividends, fetch_polygon_splits
         c = create_client_schwab()
         try:
             resp = c.price_history(symbol, periodType='year', period=years, frequencyType='daily', frequency=1).json()
@@ -1097,13 +1097,26 @@ class DataReader:
         if adjust == 'split':
             return unadjust_schwab_daily_candles(candles, symbol=symbol, splits=[])
         start_y = (datetime.now().date() - timedelta(days=366 * years)).strftime('%Y-%m-%d')
-        raw_splits = fetch_polygon_splits(start_y, datetime.now().strftime('%Y-%m-%d'), ticker=symbol)
+        end_y = datetime.now().strftime('%Y-%m-%d')
+        raw_splits = fetch_polygon_splits(start_y, end_y, ticker=symbol)
         splits = [
             {'date': s['execution_date'], 'ratio': float(s['split_to']) / float(s['split_from'])}
             for s in raw_splits
             if float(s.get('split_from') or 0) > 0
         ]
-        return unadjust_schwab_daily_candles(candles, symbol=symbol, splits=splits)
+        raw_divs = fetch_polygon_dividends(start_y, end_y, ticker=symbol)
+        special_divs = [
+            {
+                'date': dv['ex_dividend_date'],
+                'amount': float(dv['cash_amount']),
+                'type': str(dv.get('dividend_type') or 'CD'),
+            }
+            for dv in raw_divs
+            if dv.get('ex_dividend_date')
+            and float(dv.get('cash_amount') or 0) > 0
+            and (str(dv.get('dividend_type') or 'CD') == 'SC' or float(dv.get('cash_amount') or 0) >= 5.0)
+        ]
+        return unadjust_schwab_daily_candles(candles, symbol=symbol, splits=splits, special_divs=special_divs)
 
 
 # Singleton ergonomic entry point: `from logic.DataReader import db`

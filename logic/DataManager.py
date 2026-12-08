@@ -594,7 +594,7 @@ class DataManager:
         if not bars_path.exists():
             return 0
 
-        from logic.lib_clients import create_client_schwab, fetch_polygon_splits
+        from logic.lib_clients import create_client_schwab, fetch_polygon_dividends, fetch_polygon_splits
         existing_syms = set(pl.scan_parquet(bars_path).select('ident').unique().collect()['ident'].to_list())
         missing_syms = [s for s in symbols if s not in existing_syms]
         if not missing_syms:
@@ -613,13 +613,41 @@ class DataManager:
                     if not candles:
                         continue
                     splits = []
+                    special_divs = []
                     if not ca_df.is_empty():
                         sub_sp = ca_df.filter((pl.col('ident') == sym) & pl.col('corporate.splitRatio').is_not_null())
                         splits = [{'date': r['ex_date'].strftime('%Y-%m-%d'), 'ratio': float(r['corporate.splitRatio'])} for r in sub_sp.iter_rows(named=True)]
+                        sub_sd = ca_df.filter(
+                            (pl.col('ident') == sym)
+                            & (pl.col('action_type') == 'cash_dividend')
+                            & pl.col('corporate.divAmount').is_not_null()
+                            & ((pl.col('dividend_type') == 'SC') | (pl.col('corporate.divAmount') >= 5.0))
+                        )
+                        special_divs = [
+                            {
+                                'date': r['ex_date'].strftime('%Y-%m-%d'),
+                                'amount': float(r['corporate.divAmount']),
+                                'type': str(r.get('dividend_type') or 'SC'),
+                            }
+                            for r in sub_sd.iter_rows(named=True)
+                        ]
                     if not splits:
                         raw_sp = fetch_polygon_splits('2005-01-01', datetime.now().strftime('%Y-%m-%d'), ticker=sym)
                         splits = [{'date': s['execution_date'], 'ratio': float(s['split_to']) / float(s['split_from'])} for s in raw_sp if float(s.get('split_from') or 0) > 0]
-                    frames.append(ps.unadjust_schwab_daily_candles(candles, symbol=sym, splits=splits))
+                    if ca_df.is_empty():
+                        raw_dv = fetch_polygon_dividends('2005-01-01', datetime.now().strftime('%Y-%m-%d'), ticker=sym)
+                        special_divs = [
+                            {
+                                'date': dv['ex_dividend_date'],
+                                'amount': float(dv['cash_amount']),
+                                'type': str(dv.get('dividend_type') or 'CD'),
+                            }
+                            for dv in raw_dv
+                            if dv.get('ex_dividend_date')
+                            and float(dv.get('cash_amount') or 0) > 0
+                            and (str(dv.get('dividend_type') or 'CD') == 'SC' or float(dv.get('cash_amount') or 0) >= 5.0)
+                        ]
+                    frames.append(ps.unadjust_schwab_daily_candles(candles, symbol=sym, splits=splits, special_divs=special_divs))
                     if idx + 1 < len(missing_syms):
                         tm.sleep(0.55)
                 except Exception:

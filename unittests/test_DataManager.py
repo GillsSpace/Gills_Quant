@@ -283,6 +283,84 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertAlmostEqual(float(p1d["close"][2, 0]), 350.95, places=2)
         self.assertEqual(DataManager.available_days("1d"), ["2006-12-04", "2026-12-01", "2026-12-02"])
 
+    def test_unadjust_skips_unadjusted_schwab_split(self):
+        """
+        Verify unadjust_schwab_daily_candles() skips splits that Schwab left unadjusted
+        (1:80 reverse split and 10:1 forward split) while unadjusting split-adjusted candles.
+        """
+        d1 = int(datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        d2 = int(datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+        # Case 1: GDHG-style 1:80 reverse split already unadjusted by Schwab (0.064 -> 4.52)
+        df_rev = ps.unadjust_schwab_daily_candles(
+            [
+                {"datetime": d1, "open": 0.056, "high": 0.064, "low": 0.055, "close": 0.064, "volume": 63925528},
+                {"datetime": d2, "open": 5.16, "high": 5.20, "low": 4.40, "close": 4.52, "volume": 161829},
+            ],
+            "GDHG",
+            splits=[{"date": "2026-11-30", "ratio": 0.0125}],
+        )
+        self.assertAlmostEqual(df_rev.filter(pl.col("day") == date(2026, 11, 27))["close"][0], 0.064, places=4)
+
+        # Case 2: RCBC-style 10:1 forward split already unadjusted by Schwab (424.59 -> 42.55)
+        df_fwd = ps.unadjust_schwab_daily_candles(
+            [
+                {"datetime": d1, "open": 420.0, "high": 426.0, "low": 419.0, "close": 424.59, "volume": 210},
+                {"datetime": d2, "open": 42.50, "high": 43.00, "low": 42.00, "close": 42.55, "volume": 2100},
+            ],
+            "RCBC",
+            splits=[{"date": "2026-11-30", "ratio": 10.0}],
+        )
+        self.assertAlmostEqual(df_fwd.filter(pl.col("day") == date(2026, 11, 27))["close"][0], 424.59, places=4)
+
+        # Case 3: Normal split-adjusted 10:1 forward split (120.0 -> 121.0 => 1200.0 actual)
+        df_adj = ps.unadjust_schwab_daily_candles(
+            [
+                {"datetime": d1, "open": 119.0, "high": 121.0, "low": 118.0, "close": 120.0, "volume": 1000000},
+                {"datetime": d2, "open": 120.5, "high": 122.0, "low": 119.5, "close": 121.0, "volume": 100000},
+            ],
+            "NVDA",
+            splits=[{"date": "2026-11-30", "ratio": 10.0}],
+        )
+        self.assertAlmostEqual(df_adj.filter(pl.col("day") == date(2026, 11, 27))["close"][0], 1200.0, places=2)
+
+    def test_unadjust_special_dividend_self_verifying(self):
+        """
+        Verify special-dividend add-back:
+        - Schwab-subtracted SC (continuous open across ex-date) is added back & split-scaled
+        - Unadjusted SC (overnight open drops by amt) is ignored
+        - Foreign-currency/outlier CD (>25% yield or >3% overnight drop) is ignored
+        """
+        t0 = int(datetime(2024, 3, 25, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        t1 = int(datetime(2024, 3, 28, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        t2 = int(datetime(2024, 7, 1, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        t3 = int(datetime(2024, 12, 2, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        t4 = int(datetime(2024, 12, 3, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+        # Pre-split day (2024-03-25) sees 2:1 split on 2024-03-27 + $10 Schwab-subtracted SC on 2024-07-01
+        # + $10 unadjusted SC on 2024-12-03 (open drops by $10 -> ignored)
+        # + $50 outlier CD on 2024-12-03 (>25% yield -> ignored)
+        candles = [
+            {"datetime": t0, "open": 95.0, "high": 95.0, "low": 95.0, "close": 95.0, "volume": 2000},
+            {"datetime": t1, "open": 95.0, "high": 95.0, "low": 95.0, "close": 95.0, "volume": 1000},
+            {"datetime": t2, "open": 96.0, "high": 97.0, "low": 95.0, "close": 96.5, "volume": 1000},
+            {"datetime": t3, "open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1000},
+            {"datetime": t4, "open": 90.0, "high": 91.0, "low": 89.0, "close": 90.5, "volume": 1000},
+        ]
+        splits = [{"date": "2024-03-27", "ratio": 2.0}]
+        special_divs = [
+            {"date": "2024-07-01", "amount": 10.0, "type": "SC"},  # continuous: (95-96)/10 = -0.10 -> add back!
+            {"date": "2024-12-03", "amount": 10.0, "type": "SC"},  # dropped by $10: (100-90)/10 = 1.0 -> skip!
+            {"date": "2024-12-03", "amount": 50.0, "type": "CD"},  # 55% yield -> skip!
+        ]
+        df = ps.unadjust_schwab_daily_candles(candles, "SPEC", splits=splits, special_divs=special_divs)
+        # 2024-03-28 (post-split): 95.0 + 10.0 = 105.0
+        self.assertAlmostEqual(df.filter(pl.col("day") == date(2024, 3, 28))["close"][0], 105.0, places=2)
+        # 2024-03-25 (pre 2:1 split): 95.0 * 2.0 + 10.0 * 2.0 = 210.0
+        self.assertAlmostEqual(df.filter(pl.col("day") == date(2024, 3, 25))["close"][0], 210.0, places=2)
+        # 2024-12-02 (after 2024-07-01 SC, before skipped 2024-12-03 SC): untouched at 100.0
+        self.assertAlmostEqual(df.filter(pl.col("day") == date(2024, 12, 2))["close"][0], 100.0, places=2)
+
     # -------------------------------------------------------------------------
     # 5. SEC EDGAR YTD vs Quarterly Separation & Self-Contained Monthly Slice
     # -------------------------------------------------------------------------

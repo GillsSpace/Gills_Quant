@@ -71,9 +71,9 @@ Never conflate 5-minute intraday quote storage with multi-decade daily bar histo
 
 Keep these vendor/table quirks in mind in all research, notebooks, and production strategies:
 
-1. **`bars_1d.parquet` vendor artifacts (`schwab_hist_unadj`)**:
-   - Historical unadjusted daily data contains ~54k legacy micro-cap/SPAC rows where `close <= 0` (including negative values caused by vendor dividend-subtraction back-adjustment on expired/low-priced names) and 6 historical rows (`2017-07-03`) where `low > high`.
-   - Always guard return and log-price calculations with `(close > 0)` (and positive-price masks) when scanning across the full historical universe.
+1. **`bars_1d.parquet` vendor artifacts & self-verifying unadjustment (`schwab_hist_unadj`)**:
+   - `unadjust_schwab_daily_candles()` self-verifies both splits (skipping rare splits Schwab left raw/unadjusted across `ex_date`) and special cash dividends (`SC` or large US `CD`, adding them back across prior history/splits only when verified by overnight-gap continuity so unadjusted payouts and foreign-currency outliers are untouched).
+   - A one-time audit repair on `data/historic_daily/bars_1d.parquet` undid 118 over-applied splits, restored 120 Schwab-subtracted special-dividend series (e.g. `COST` back to exact `$38.44` on `2009-03-09`), and dropped legacy zero-close rows; ~29k residual pre-rename/spin-off `close <= 0` rows (e.g. `GEN`/`NLOK`, `TPL`) remain in cold vendor history and are masked to `NaN` when querying with `clean=True` (default on `panel()`/`panel_1d()`). Always guard custom scans with `(close > 0)`.
 2. **Schwab `fundamental.fundLeverageFactor` is stored in percent**:
    - `100.0` means **1x unleveraged** (e.g., `SPY`, `QQQ`), `300.0` means **3x**, `-300.0` means **-3x**, and `0.0` is reported for equities (`AAPL`, `MSFT`). Divide by `100.0` when `abs(val) >= 50.0` for display as leverage multiple.
 3. **`edgar_filings` comparative `period_end` rows per accession (`accn`)**:

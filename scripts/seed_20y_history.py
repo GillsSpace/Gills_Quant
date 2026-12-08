@@ -255,14 +255,26 @@ def seed_20y_daily_bars(paths: dict[str, Path], ca_df: pl.DataFrame, years: int 
     todo = [s for s in all_syms if s not in done_syms]
     print(f"[3/3 Schwab 20y Daily Bars] {len(done_syms)} symbols checkpointed, {len(todo)} remaining...", flush=True)
 
-    # Build fast in-memory split map per symbol from ca_df
+    # Build fast in-memory split & special-dividend maps per symbol from ca_df
     splits_by_sym: dict[str, list[dict]] = {}
+    sdivs_by_sym: dict[str, list[dict]] = {}
     if not ca_df.is_empty():
         sp_only = ca_df.filter(pl.col('corporate.splitRatio').is_not_null())
         for r in sp_only.iter_rows(named=True):
             splits_by_sym.setdefault(r['ident'], []).append({
                 'date': r['ex_date'].strftime('%Y-%m-%d'),
                 'ratio': float(r['corporate.splitRatio']),
+            })
+        sd_only = ca_df.filter(
+            (pl.col('action_type') == 'cash_dividend')
+            & pl.col('corporate.divAmount').is_not_null()
+            & ((pl.col('dividend_type') == 'SC') | (pl.col('corporate.divAmount') >= 5.0))
+        )
+        for r in sd_only.iter_rows(named=True):
+            sdivs_by_sym.setdefault(r['ident'], []).append({
+                'date': r['ex_date'].strftime('%Y-%m-%d'),
+                'amount': float(r['corporate.divAmount']),
+                'type': str(r.get('dividend_type') or 'SC'),
             })
 
     batch_frames: list[pl.DataFrame] = []
@@ -293,7 +305,12 @@ def seed_20y_daily_bars(paths: dict[str, Path], ca_df: pl.DataFrame, years: int 
                 if resp.status_code == 200:
                     candles = resp.json().get('candles') or []
                     if candles:
-                        df_sym = ps.unadjust_schwab_daily_candles(candles, symbol=sym, splits=splits_by_sym.get(sym, []))
+                        df_sym = ps.unadjust_schwab_daily_candles(
+                            candles,
+                            symbol=sym,
+                            splits=splits_by_sym.get(sym, []),
+                            special_divs=sdivs_by_sym.get(sym, []),
+                        )
                         if not df_sym.is_empty():
                             batch_frames.append(df_sym)
                 elif resp.status_code == 429:

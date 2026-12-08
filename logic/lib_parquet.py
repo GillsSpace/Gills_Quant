@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import math
 import os
 import shutil
+from bisect import bisect_left
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -855,13 +857,37 @@ def unadjust_schwab_daily_candles(
     candles: list[dict],
     symbol: str,
     splits: list[dict],
+    special_divs: list[dict] | None = None,
 ) -> pl.DataFrame:
     """
-    Converts Schwab's split-adjusted daily price_history candles back into exact
-    penny-accurate ACTUAL (as-traded) OHLCV using historical split events (date, ratio).
+    Converts Schwab's split/special-dividend-adjusted daily price_history candles back
+    into actual (as-traded) OHLCV using historical split events (date, ratio) and
+    optional special cash dividends (date, amount, type), self-verifying continuity across
+    each event ex-date so unadjusted raw Schwab candles are never double-adjusted.
     """
     if not candles:
         return pl.DataFrame(schema=BARS_1D_SCHEMA)
+
+    # Pre-parse and sort raw candles ascending by trading day (keep last on duplicate day)
+    by_day: dict[str, tuple[float, float, float, float, float]] = {}
+    for c in candles:
+        ts_ms = c.get('datetime')
+        if ts_ms is None:
+            continue
+        d_str = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime('%Y-%m-%d')
+        by_day[d_str] = (
+            float(c['open']),
+            float(c['high']),
+            float(c['low']),
+            float(c['close']),
+            float(c.get('volume') or 0),
+        )
+    if not by_day:
+        return pl.DataFrame(schema=BARS_1D_SCHEMA)
+
+    sorted_days = sorted(by_day.keys())
+    raw = [by_day[d] for d in sorted_days]
+    day_dates = [date.fromisoformat(d) for d in sorted_days]
 
     # Sort splits ascending by ex_date: list of (date_str, split_ratio = split_to / split_from)
     valid_splits = sorted(
@@ -869,27 +895,109 @@ def unadjust_schwab_daily_candles(
         key=lambda x: x[0],
     )
 
-    rows = []
-    for c in candles:
-        ts_ms = c.get('datetime')
-        if ts_ms is None:
-            continue
-        d_str = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime('%Y-%m-%d')
-        # Schwab's candle on d_str has been divided by every split with ex_date > d_str
+    # Self-verify splits against raw candle continuity when both neighbors exist in the window:
+    # skip any split where Schwab left raw candles already unadjusted across s_date.
+    applied_splits: list[tuple[str, float]] = []
+    for s_date, s_ratio in valid_splits:
+        if abs(math.log(s_ratio)) > 0.04:
+            idx = bisect_left(sorted_days, s_date)
+            prev_i = idx - 1
+            while prev_i >= 0 and raw[prev_i][3] <= 0:
+                prev_i -= 1
+            s_dt = date.fromisoformat(s_date)
+            ex_i = idx
+            while ex_i < len(sorted_days) and (day_dates[ex_i] - s_dt).days <= 10:
+                if raw[ex_i][3] > 0:
+                    break
+                ex_i += 1
+            else:
+                ex_i = -1
+            if prev_i >= 0 and 0 <= ex_i < len(sorted_days):
+                c_prev = raw[prev_i][3]
+                c_ex = raw[ex_i][3]
+                if abs(math.log(c_ex / c_prev)) >= abs(math.log((c_ex * s_ratio) / c_prev)):
+                    continue
+        applied_splits.append((s_date, s_ratio))
+
+    # Pass 1: unadjust splits on all bars with day < s_date
+    unadj: list[list[float]] = []
+    for d_str, (ro, rh, rl, rcl, rvol) in zip(sorted_days, raw):
         cum_future_split = 1.0
-        for s_date, s_ratio in valid_splits:
+        for s_date, s_ratio in applied_splits:
             if s_date > d_str:
                 cum_future_split *= s_ratio
+        unadj.append([
+            ro * cum_future_split,
+            rh * cum_future_split,
+            rl * cum_future_split,
+            rcl * cum_future_split,
+            rvol / cum_future_split,
+        ])
 
-        o = round(float(c['open']) * cum_future_split, 4)
-        h_raw = round(float(c['high']) * cum_future_split, 4)
-        l_raw = round(float(c['low']) * cum_future_split, 4)
-        cl = round(float(c['close']) * cum_future_split, 4)
+    # Pass 2: self-verifying add-back for special dividends Schwab subtracted dollar-for-dollar
+    if special_divs:
+        day_to_idx = {d: i for i, d in enumerate(sorted_days)}
+        cand_divs: list[tuple[str, float, str]] = []
+        for dv in special_divs:
+            d_ex = str(dv.get('date') or '')[:10]
+            amt = float(dv.get('amount') or 0)
+            dtype = str(dv.get('type') or 'SC')
+            if d_ex and amt >= 0.50:
+                cand_divs.append((d_ex, amt, dtype))
+        cand_divs.sort(key=lambda x: x[0])
+
+        accepted_divs: list[tuple[str, float]] = []
+        for d_ex, amt, dtype in cand_divs:
+            ex_i = day_to_idx.get(d_ex)
+            if ex_i is None or ex_i == 0:
+                continue
+            prev_c = unadj[ex_i - 1][3]
+            ex_o = unadj[ex_i][0]
+            if ex_o <= 0:
+                continue
+            yield_pct = amt / ex_o
+            if yield_pct > 0.85:
+                continue
+            gap_frac = (prev_c - ex_o) / amt
+            is_sub_sc = dtype == 'SC' and yield_pct >= 0.02 and abs(gap_frac) < 0.35
+            is_sub_cd = (
+                dtype == 'CD'
+                and amt >= 5.0
+                and 0.04 <= yield_pct <= 0.25
+                and abs(gap_frac) < 0.25
+                and abs(prev_c - ex_o) / ex_o < 0.03
+            )
+            if is_sub_sc or is_sub_cd:
+                accepted_divs.append((d_ex, amt))
+
+        if accepted_divs:
+            for i, d_str in enumerate(sorted_days):
+                add_amt = 0.0
+                for d_ex, amt in accepted_divs:
+                    if d_str < d_ex:
+                        # Scale post-split ex-date dividend into pre-split share units on d_str
+                        split_between = 1.0
+                        for s_date, s_ratio in applied_splits:
+                            if d_str < s_date <= d_ex:
+                                split_between *= s_ratio
+                        add_amt += amt * split_between
+                if add_amt != 0.0:
+                    unadj[i][0] += add_amt
+                    unadj[i][1] += add_amt
+                    unadj[i][2] += add_amt
+                    unadj[i][3] += add_amt
+
+    rows = []
+    for d_str, (uo, uh, ul, ucl, uvol) in zip(sorted_days, unadj):
+        o = round(uo, 4)
+        h_raw = round(uh, 4)
+        l_raw = round(ul, 4)
+        cl = round(ucl, 4)
         if cl <= 0:
             continue
         h = max(o, h_raw, l_raw, cl)
         l = min(o, h_raw, l_raw, cl)
-        vol = int(round(float(c.get('volume') or 0) / cum_future_split))
+        vol = int(round(uvol))
         rows.append({
             'day': d_str,
             'ident': symbol,
