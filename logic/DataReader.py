@@ -58,7 +58,7 @@ from logic.lib_schemas import (
     SplitAdjustMode,
     TradingViewVar,
 )
-from logic.lib_time import get_nyse_close_map, get_nyse_trading_days, now_et
+from logic.lib_time import get_nyse_close_map, get_nyse_trading_days, is_nyse_trading_day, now_et
 
 
 class Panel:
@@ -1235,12 +1235,16 @@ class DataReader:
         asset_type: AssetType = 'all',
         as_of_day: str | None = None,
         clean: bool = True,
+        trading_days_only: bool = True,
         *,
         ident: str | Sequence[str] | None = None,
     ) -> Panel:
         """
         Builds a daily-resolution `(D, N)` `Panel` over the recent Lakehouse (`fundamentals_1d`,
         `universe_1d`, `bars_1d`, `edgar`, `corporate_actions`). Rejects 5m-only quote variables.
+        When `trading_days_only=True` (default), filters the date axis to NYSE trading days (`XNYS`)
+        and includes `bars_1d` trading days within the queried window even if `fundamentals_1d` /
+        `universe_1d` missed a session.
         """
         DataReader._reject_date_as_arg(vars, 'vars')
         var_list = [vars] if isinstance(vars, str) else list(vars)
@@ -1271,15 +1275,23 @@ class DataReader:
             day_set.update(d.strftime('%Y-%m-%d') for d in tv_base['day'].to_list() if d is not None)
             ident_set.update(tv_base['ident'].to_list())
 
-        if not day_set:
-            bars_fb = DataReader.return_schwab_1d_historic(idents=resolved_idents, start=start, end=end, fmt='polars')
+        bars_start = start or (min(day_set) if day_set else None)
+        bars_end = end or (max(day_set) if day_set else None)
+        if bars_start is not None or bars_end is not None or not day_set:
+            bars_fb = DataReader.return_schwab_1d_historic(
+                idents=resolved_idents, start=bars_start, end=bars_end, fmt='polars',
+            )
             if allowed_set is not None and not bars_fb.is_empty():
                 bars_fb = bars_fb.filter(pl.col('ident').is_in(list(allowed_set)))
             if not bars_fb.is_empty():
                 day_set.update(d.strftime('%Y-%m-%d') for d in bars_fb['day'].to_list() if d is not None)
                 ident_set.update(bars_fb['ident'].to_list())
 
-        unique_days = sorted(day_set)
+        unique_days = (
+            [d for d in sorted(day_set) if is_nyse_trading_day(d)]
+            if trading_days_only
+            else sorted(day_set)
+        )
         target_idents = sorted(resolved_idents) if resolved_idents is not None else sorted(i for i in ident_set if i)
         if not unique_days or not target_idents:
             return Panel({v: np.empty((0, len(target_idents))) for v in var_list}, np.array([]), target_idents)

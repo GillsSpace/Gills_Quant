@@ -49,12 +49,11 @@ from logic.lib_time import is_nyse_rth, now_et, round_to_nearest_5m
 # ==============================================================================
 
 def step_sec_edgar_pipeline():
-    ticker_map = update_ticker_cik_map(max_retries=5)
-    print(f"\tUpdated SEC Ticker->CIK map ({len(ticker_map) if ticker_map else 0} tickers)", flush=True)
+    update_ticker_cik_map(max_retries=5)
 
     filing_symbols = detect_todays_filing_symbols(max_retries=5)
     filings_count = len(filing_symbols) if filing_symbols else 0
-    print(f"\tDetected {filings_count} universe filings for today", flush=True)
+    print(f"\tDetected {filings_count} universe filings (yesterday..today)", flush=True)
     update_status({"edgar_filings_symbols_today": filings_count})
 
     edgar_df = update_current_edgar_data_file(symbols_to_update=filing_symbols, max_retries=5)

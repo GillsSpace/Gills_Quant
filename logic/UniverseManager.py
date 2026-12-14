@@ -155,7 +155,7 @@ class UniverseManager:
         if not save_snapshot:
             return
         try:
-            from logic.lib_parquet import atomic_write_parquet
+            from logic.lib_parquet import atomic_write_parquet, update_sha256sum_entry
 
             target_day = day_str or now_et().strftime('%Y-%m-%d')
             ym = target_day[:7]
@@ -183,6 +183,7 @@ class UniverseManager:
                 combined = snap.sort(['day', 'ident'])
 
             atomic_write_parquet(combined, out_path)
+            update_sha256sum_entry(out_path)
         except Exception as e:
             print(f"\tWarning: Failed saving universe_1d.parquet snapshot: {e}")
 

@@ -5,7 +5,7 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from logic.lib_files import DEFAULT_CONFIG, get_config
-from logic.lib_parquet import atomic_write_parquet
+from logic.lib_parquet import atomic_write_parquet, update_sha256sum_entry
 from logic.lib_schemas import ALL_EDGAR_METRIC_COLS, EDGAR_DERIVED_FIELDS, EDGAR_SCHEMA
 from logic.lib_time import now_et
 
@@ -650,6 +650,7 @@ def sync_month_edgar_parquet(
     target_root = months_dir or MONTHS_DIR
     out_file = target_root / f"{int(year):04d}-{int(month):02d}" / 'edgar_filings.parquet'
     atomic_write_parquet(slice_df, out_file)
+    update_sha256sum_entry(out_file)
     return out_file
 
 
@@ -745,7 +746,9 @@ def detect_todays_filing_symbols(
 ) -> list:
     """
     Detects universe symbols with new 10-Q / 10-K / 10-Q/A / 10-K/A filings via paginated SEC EFTS search
-    (falling back to SEC Atom RSS feed). Supports date ranges for server-downtime catch-up.
+    (falling back to SEC Atom RSS feed). Defaults to a `yesterday..today` ET window so the 03:15 ET
+    nightly run catches all prior-day filings (SEC EDGAR opens at 06:00 ET); supports explicit date ranges
+    for server-downtime catch-up.
     """
     if universe_symbols is None:
         try:
@@ -755,8 +758,10 @@ def detect_todays_filing_symbols(
             universe_symbols = []
 
     ticker_cik_map = get_ticker_cik_map()
-    today_str = now_et().strftime('%Y-%m-%d')
-    s_dt = start_date or today_str
+    now_dt = now_et()
+    today_str = now_dt.strftime('%Y-%m-%d')
+    yesterday_str = (now_dt - timedelta(days=1)).strftime('%Y-%m-%d')
+    s_dt = start_date or yesterday_str
     e_dt = end_date or today_str
     ciks_found: set[str] = set()
 
@@ -852,6 +857,7 @@ def rebuild_current_edgar_data_file(
     if hist_rows and should_sync_hist:
         hist_df = rows_to_edgar_df(hist_rows)
         atomic_write_parquet(hist_df, EDGAR_FILINGS_ALL_FILE)
+        update_sha256sum_entry(EDGAR_FILINGS_ALL_FILE)
         sync_month_edgar_parquet(now_dt.year, now_dt.month, hist_df)
 
     return df
@@ -942,6 +948,7 @@ def update_current_edgar_data_file(
         else:
             combined_hist = delta_hist
         atomic_write_parquet(combined_hist, EDGAR_FILINGS_ALL_FILE)
+        update_sha256sum_entry(EDGAR_FILINGS_ALL_FILE)
         sync_month_edgar_parquet(now_dt.year, now_dt.month, combined_hist)
 
     print(f"\tUpdated {CURRENT_EDGAR_PARQUET_FILE.name} (Total Symbols: {len(current_df)})", flush=True)

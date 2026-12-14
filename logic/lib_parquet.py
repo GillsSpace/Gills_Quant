@@ -53,7 +53,7 @@ KNOWN_ASSET_SUBTYPES = {
     'ADR', 'COE', 'PRF', 'UIT', 'CEF', 'ETF', 'ETN',
     'MUTUAL_FUND', 'MMF', 'INDEX', 'EQUITY', 'COMMON', 'OEF'
 }
-KNOWN_EXCHANGES = {'N', 'A', '9', 'P', 'Q', 'Z', 'B', 'V', '3'}
+KNOWN_EXCHANGES = {'N', 'A', '9', 'P', 'Q', 'Z', 'B', 'V', '3', 'F'}  # 'F' = NYSE Texas
 
 
 def get_paths(data_path: Path | None = None) -> dict[str, Path]:
@@ -174,6 +174,15 @@ def stream_merge_5m_files_sorted(
         raise
 
 
+def _hash_file_sha256(path: Path) -> str:
+    """Computes the hex SHA-256 digest of a file in 1 MiB chunks."""
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def write_sha256sums(folder: Path) -> Path | None:
     """Computes GNU sha256sum-compatible checksums for all .parquet files in folder."""
     if not folder.exists():
@@ -181,14 +190,39 @@ def write_sha256sums(folder: Path) -> Path | None:
     pq_files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix == '.parquet')
     if not pq_files:
         return None
-    lines = []
-    for p in pq_files:
-        h = hashlib.sha256()
-        with open(p, 'rb') as f:
-            for chunk in iter(lambda: f.read(1024 * 1024), b''):
-                h.update(chunk)
-        lines.append(f"{h.hexdigest()}  {p.name}\n")
+    lines = [f"{_hash_file_sha256(p)}  {p.name}\n" for p in pq_files]
     out_path = folder / 'SHA256SUMS'
+    tmp_path = folder / f".SHA256SUMS.{os.getpid()}.tmp"
+    tmp_path.write_text(''.join(lines), encoding='utf-8')
+    os.replace(tmp_path, out_path)
+    return out_path
+
+
+def update_sha256sum_entry(file_path: Path) -> Path | None:
+    """
+    Incrementally updates a single `.parquet` file's digest inside `file_path.parent / 'SHA256SUMS'`
+    so sibling large archives (e.g. `quotes_5m.parquet`) do not need to be re-hashed on daily writes.
+    """
+    if not file_path.exists() or file_path.suffix != '.parquet':
+        return None
+    folder = file_path.parent
+    out_path = folder / 'SHA256SUMS'
+    if not out_path.exists():
+        return write_sha256sums(folder)
+
+    pq_names = {p.name for p in folder.iterdir() if p.is_file() and p.suffix == '.parquet'}
+    entries: dict[str, str] = {}
+    for line in out_path.read_text(encoding='utf-8').splitlines():
+        parts = line.split('  ', 1)
+        if len(parts) == 2 and parts[1] in pq_names:
+            entries[parts[1]] = parts[0].strip()
+
+    entries[file_path.name] = _hash_file_sha256(file_path)
+    for name in sorted(pq_names):
+        if name not in entries:
+            entries[name] = _hash_file_sha256(folder / name)
+
+    lines = [f"{entries[name]}  {name}\n" for name in sorted(entries)]
     tmp_path = folder / f".SHA256SUMS.{os.getpid()}.tmp"
     tmp_path.write_text(''.join(lines), encoding='utf-8')
     os.replace(tmp_path, out_path)
@@ -652,6 +686,7 @@ def write_1d_fundamentals(
         merged = cleaned.sort(['ident', 'day'])
 
     atomic_write_parquet(merged, out_path)
+    update_sha256sum_entry(out_path)
     return True
 
 
@@ -688,6 +723,7 @@ def safe_write_bars_1d(
         shutil.copy2(bars_path, bak_path)
 
     atomic_write_parquet(sanitized, bars_path, row_group_size=250_000)
+    update_sha256sum_entry(bars_path)
 
 
 def append_daily_bars_from_quotes(
@@ -1206,8 +1242,10 @@ def save_corporate_actions_range(
             )
             merged_m = pl.concat([existing, m_slice], how='diagonal_relaxed').sort(['ex_date', 'ident', 'action_type'])
             atomic_write_parquet(merged_m, ca_path)
+            update_sha256sum_entry(ca_path)
         elif not m_slice.is_empty() or (paths['months'] / ym).exists():
             atomic_write_parquet(m_slice, ca_path)
+            update_sha256sum_entry(ca_path)
         cur_m = m_next
 
     # Upsert into historic_daily/corporate_actions_all.parquet when present or on live path
@@ -1220,6 +1258,7 @@ def save_corporate_actions_range(
             merged_all = new_df
         if not merged_all.is_empty() or all_ca_path.exists():
             atomic_write_parquet(merged_all, all_ca_path)
+            update_sha256sum_entry(all_ca_path)
 
     return new_df
 

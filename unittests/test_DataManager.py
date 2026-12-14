@@ -226,10 +226,16 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
                 "reference.cusip": "037833100",
             },
             {
+                "ident": "TX_SYM",
+                "quote.closePrice": 18.0,
+                "assetSubType": "COE",
+                "reference.exchange": "F",  # Known NYSE Texas exchange: stored without logging error
+            },
+            {
                 "ident": "FOR_SYM",
                 "quote.closePrice": 12.0,
                 "assetSubType": "COE",
-                "reference.exchange": "F",  # Unseen category: logged AND preserved losslessly!
+                "reference.exchange": "X",  # Unseen category: logged AND preserved losslessly!
                 "reference.fsiCode": "D",
             },
         ])
@@ -238,14 +244,18 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertTrue(DataManager.save_fVar_data("2026-08-15"))
         self.assertTrue(DataManager.has_fundamental_data("2026-08-15"))
 
-        # Unseen exchange 'F' logged AND preserved as 'F' (not NaN!)
+        # Known exchange 'F' preserved without category error; unseen 'X' logged AND preserved as 'X' (not NaN!)
+        tx_stored = DataReader.return_schwab_1d(ident="TX_SYM", start="2026-08-15", end="2026-08-15", fmt="polars")
+        self.assertEqual(tx_stored["reference.exchange"][0], "F")
         f_stored = DataReader.return_schwab_1d(ident="FOR_SYM", start="2026-08-15", end="2026-08-15", fmt="polars")
-        self.assertEqual(f_stored["reference.exchange"][0], "F")
+        self.assertEqual(f_stored["reference.exchange"][0], "X")
         self.assertEqual(f_stored["reference.fsiCode"][0], "D")
         current_month = datetime.now().strftime('%m_%Y')
         cat_log = DataManager.log_path / f"category_errors__{current_month}.log"
         self.assertTrue(cat_log.exists())
-        self.assertIn("F", cat_log.read_text())
+        cat_text = cat_log.read_text()
+        self.assertIn("X", cat_text)
+        self.assertNotIn("'F'", cat_text)
 
         # Test Schwab dividend fallback when Alpaca fails
         with patch("logic.lib_clients.create_client_alpaca_corporate_actions", side_effect=Exception("Alpaca down")):
@@ -744,6 +754,91 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertNotIn("SORT BY", DR.return_schwab_1d_historic().head(5).explain())
         self.assertIsInstance(DR.return_schwab_5m().head(5).collect(), pl.DataFrame)
         self.assertIn("SORT BY", DR.return_schwab_5m(sort=True).head(5).explain())
+
+    @patch("logic.lib_edgar.get_ticker_cik_map", return_value={"AAPL": "0000320193", "MSFT": "0000789019"})
+    @patch("logic.lib_edgar.urllib.request.urlopen")
+    def test_detect_todays_filing_symbols_defaults_to_yesterday_through_today(self, mock_urlopen, mock_cik_map):
+        """03:15 ET EDGAR job must query yesterday..today so prior-day filings after 03:15 ET are not missed."""
+        import json as _json
+        from logic.lib_edgar import detect_todays_filing_symbols
+
+        test_filings_file = self.test_dir / "todays_filing_symbols.json"
+        efts_payload = _json.dumps({
+            "hits": {"hits": [{"_source": {"ciks": ["0000320193"]}}]}
+        }).encode("utf-8")
+        mock_urlopen.return_value.__enter__.return_value.read.return_value = efts_payload
+
+        fake_now = datetime(2026, 12, 14, 3, 15, 0)
+        with patch("logic.lib_edgar.now_et", return_value=fake_now), \
+             patch("logic.lib_edgar.TODAYS_FILING_SYMBOLS_FILE", test_filings_file):
+            detected = detect_todays_filing_symbols(universe_symbols=["AAPL", "MSFT"], max_retries=1)
+
+        self.assertEqual(detected, ["AAPL"])
+        req_arg = mock_urlopen.call_args[0][0]
+        req_url = req_arg.full_url if hasattr(req_arg, "full_url") else str(req_arg)
+        self.assertIn("startdt=2026-12-13", req_url)
+        self.assertIn("enddt=2026-12-14", req_url)
+
+    def test_build_panel_1d_filters_weekends_and_fills_bars_1d_trading_gaps(self):
+        """build_panel_1d excludes weekend fundamentals rows by default and recovers bars_1d-only weekdays."""
+        from logic.DataReader import DR
+
+        # Fundamentals exist on Thu Dec 3 and weekend Sat Dec 5 / Sun Dec 6, but missed Fri Dec 4
+        for day_str, px in [("2026-12-03", 346.85), ("2026-12-05", 346.85), ("2026-12-06", 346.85), ("2026-12-07", 349.46)]:
+            ps.write_1d_fundamentals(
+                pl.DataFrame([{"ident": "AAPL", "quote.closePrice": px, "assetSubType": "COE", "reference.exchange": "Q"}]),
+                day_str,
+                data_path=DataManager.data_path,
+            )
+
+        # bars_1d has Thu Dec 3, Fri Dec 4, Mon Dec 7
+        bars_df = pl.DataFrame([
+            {"day": date(2026, 12, 3), "ident": "AAPL", "open": 345.0, "high": 348.0, "low": 344.0, "close": 346.85, "volume": 100, "source": "schwab_quotes_eod"},
+            {"day": date(2026, 12, 4), "ident": "AAPL", "open": 347.0, "high": 349.0, "low": 345.0, "close": 345.87, "volume": 110, "source": "schwab_quotes_eod"},
+            {"day": date(2026, 12, 7), "ident": "AAPL", "open": 348.0, "high": 351.0, "low": 347.0, "close": 349.46, "volume": 120, "source": "schwab_quotes_eod"},
+        ])
+        ps.safe_write_bars_1d(bars_df, DataManager.data_path / "historic_daily" / "bars_1d.parquet")
+
+        p_tr = DR.build_panel_1d(["close"], start="2026-12-03", end="2026-12-07", idents=["AAPL"], adjust=False)
+        self.assertEqual(list(p_tr.days), ["2026-12-03", "2026-12-04", "2026-12-07"])
+        self.assertAlmostEqual(float(p_tr["close"][1, 0]), 345.87)
+
+        p_all = DR.build_panel_1d(["close"], start="2026-12-03", end="2026-12-07", idents=["AAPL"], adjust=False, trading_days_only=False)
+        self.assertEqual(list(p_all.days), ["2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"])
+
+    def test_update_sha256sum_entry_keeps_manifests_valid_across_daily_writes(self):
+        """Daily parquet writers incrementally keep SHA256SUMS consistent without corrupting sibling digests."""
+        import hashlib
+
+        m_dir = DataManager.data_path / "months" / "2026-12"
+        h_dir = DataManager.data_path / "historic_daily"
+
+        # Seed a dummy sibling parquet in 2026-12 and initial SHA256SUMS
+        q_dummy = m_dir / "quotes_5m.parquet"
+        ps.atomic_write_parquet(pl.DataFrame({"ident": ["AAPL"], "val": [1.0]}), q_dummy)
+        ps.write_sha256sums(m_dir)
+        q_digest_before = hashlib.sha256(q_dummy.read_bytes()).hexdigest()
+
+        # Update fundamentals_1d + corporate_actions + bars_1d
+        ps.write_1d_fundamentals(
+            pl.DataFrame([{"ident": "AAPL", "quote.closePrice": 200.0, "assetSubType": "COE", "reference.exchange": "Q"}]),
+            "2026-12-14",
+            data_path=DataManager.data_path,
+        )
+        ps.safe_write_bars_1d(
+            pl.DataFrame([{"day": date(2026, 12, 11), "ident": "AAPL", "open": 200.0, "high": 201.0, "low": 199.0, "close": 200.5, "volume": 1000, "source": "schwab_quotes_eod"}]),
+            h_dir / "bars_1d.parquet",
+        )
+
+        for folder in (m_dir, h_dir):
+            manifest = folder / "SHA256SUMS"
+            self.assertTrue(manifest.exists())
+            parsed = dict(line.split("  ", 1)[::-1] for line in manifest.read_text().splitlines() if "  " in line)
+            for pq in folder.glob("*.parquet"):
+                self.assertIn(pq.name, parsed)
+                self.assertEqual(parsed[pq.name], hashlib.sha256(pq.read_bytes()).hexdigest())
+            if folder == m_dir:
+                self.assertEqual(parsed["quotes_5m.parquet"], q_digest_before)
 
 
 if __name__ == "__main__":
