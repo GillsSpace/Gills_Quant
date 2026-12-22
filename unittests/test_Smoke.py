@@ -15,9 +15,13 @@ class TestSmoke(unittest.TestCase):
         from interface.app import app
 
         client = app.test_client()
-        for path in ["/", "/database", "/logs", "/settings"]:
+        for path in ["/", "/trade", "/database", "/logs", "/settings"]:
             resp = client.get(path)
             self.assertEqual(resp.status_code, 200, f"Route {path} returned {resp.status_code}")
+
+        paper_resp = client.get("/paper")
+        self.assertEqual(paper_resp.status_code, 302)
+        self.assertTrue(paper_resp.location.endswith("/trade"))
 
         dash_resp = client.get("/dashboard")
         self.assertEqual(dash_resp.status_code, 302)

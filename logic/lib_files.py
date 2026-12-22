@@ -42,7 +42,6 @@ DEFAULT_CONFIG = {
     "ntfy_topic": "gills_quant_trading",
     "healthchecks_url": "",
     "sec_user_agent": "GillsQuantResearch contact@gillsquant.local",
-    "paper_base_capital": 2500.0,
 }
 
 _STATUS_FILE_LOCK = threading.Lock()
@@ -185,7 +184,7 @@ def reset_daily_status(base_path: str | Path | None = None, status_date: str | N
 def run_bg(job_key: str, fn: Callable, *args, **kwargs) -> bool:
     """
     Dispatches `fn(*args, **kwargs)` onto the background worker pool if `job_key` is not already running.
-    Guarantees slow jobs or paper-trading order chases never block 5-minute quote ingestion.
+    Guarantees slow background jobs never block 5-minute quote ingestion.
     """
     with _BG_LOCK:
         if job_key in _ACTIVE_BG_JOBS:
@@ -301,7 +300,6 @@ def setup_dir_structure():
         "data/months",
         "data/historic_daily",
         "data/reference",
-        "data/paper",
         "logs",
         "secrets",
         "universes",

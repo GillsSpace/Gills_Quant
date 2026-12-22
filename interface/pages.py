@@ -6,7 +6,6 @@ from flask import Blueprint, abort, redirect, render_template, send_from_directo
 from interface.libs.lib_dash import get_dashboard_stats
 from interface.libs.lib_logs import get_cron_pipeline_matrix, get_symbol_change_logs, get_system_error_logs
 from interface.libs.lib_metrics import get_parquet_database_info
-from interface.libs.lib_paper import get_paper_trading_summary
 from logic.lib_clients import get_schwab_refresh_token_expiry_display, get_schwab_token_status
 from logic.lib_time import now_et
 
@@ -66,10 +65,14 @@ def logs():
     return render_template('pages/logs.html', cron_matrix=cron_matrix, symbol_logs=symbol_logs, error_logs=error_logs)
 
 
+@bp.route('/trade')
+def trade():
+    return render_template('pages/trade.html')
+
+
 @bp.route('/paper')
 def paper():
-    data = get_paper_trading_summary()
-    return render_template('pages/paper_trading.html', data=data)
+    return redirect('/trade')
 
 
 @bp.route('/settings')

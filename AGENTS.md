@@ -18,8 +18,7 @@ Lean operating guide for coding agents. Keep context small, edits minimal, and c
   - `lib_schemas.py` (canonical Parquet schemas, column sets, & `Literal`/union type aliases), `lib_parquet.py` (atomic Zstd Parquet + `SHA256SUMS`), `lib_edgar.py` (SEC EFTS/RSS/XBRL), `lib_clients.py` (Schwab/Alpaca/Polygon + OAuth SQLite helpers), `lib_files.py` (`get_config`, `status.json`, `run_daily`, `run_bg`), `lib_time.py` (`XNYS` NYSE calendar, ET helpers), `lib_notifications.py` (Ntfy cooldowns + Healthchecks), `lib_dynamic_filters.py` (`DynamicFilter`, `F`, `UniverseMask`), `lib_plots.py`.
 - `interface/`: Flask portal (`app.py`, `pages.py`, `api.py`, `libs/`, `templates/`). UI/docs caches belong strictly in `interface/cache/` (never in `data/`).
 - `mobile_app/backend/`: Tailscale FastAPI token sync (`gills_quant_mobile.service`).
-- `strategies/`: `StrategiesBase.py`, `Backtester.py`, `ExecutionBridge.py`, `StrategyLedger.py`, `gill_01_paper_runner.py`, `implementations/`.
-- `data/`: `staging/`, `months/YYYY-MM/`, `historic_daily/`, `reference/`, `paper/`. **Do NOT touch `data/hot/` or `data/cold/` unless explicitly asked.**
+- `data/`: `staging/`, `months/YYYY-MM/`, `historic_daily/`, `reference/`. **Do NOT touch `data/hot/` or `data/cold/` unless explicitly asked.**
 - `secrets/` (git-ignored): `config.json` (IPs, ports, Ntfy/Healthchecks), `keys.json`, `tokens.db`. Never print or commit secrets.
 
 ## 3. Design & Operational Rules
@@ -40,7 +39,7 @@ Lean operating guide for coding agents. Keep context small, edits minimal, and c
   ```
 - **Portal route check** (avoid `pkill`; test in-process via `app.test_client()`):
   Verify `/`, `/database`, `/logs`, `/settings`, `/api/diagnostics/ping`, `/docs/` return `200 OK`.
-- **Docs rebuild** (only when `logic/` or `strategies/` public APIs/docstrings change):
+- **Docs rebuild** (only when `logic/` public APIs/docstrings change):
   ```bash
   NO_MKDOCS_2_WARNING=1 JUPYTER_PLATFORM_DIRS=1 .venv/bin/mkdocs build
   ```

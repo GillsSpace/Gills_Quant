@@ -5,7 +5,7 @@ File: logic/lib_schemas.py
 Leaf module (zero internal repository imports) holding all canonical Parquet
 schemas, column inventories, semantic variable groups, and `Literal`/union
 type aliases shared across `lib_parquet`, `lib_edgar`, `UniverseManager`,
-`DataManager`, `DataReader`, `lib_plots`, and `strategies/`.
+`DataManager`, `DataReader`, and `lib_plots`.
 """
 
 from __future__ import annotations

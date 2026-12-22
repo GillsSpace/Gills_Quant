@@ -87,7 +87,7 @@ def get_dashboard_stats() -> dict | None:
     try:
         keys = _load_keys()
         if 'alpaca' in keys and keys['alpaca'].get('key'):
-            alpaca_status = 'Active (Paper)'
+            alpaca_status = 'Active (Corp Actions)'
     except Exception:
         pass
     edgar_filings = status_data.get('edgar_filings_symbols_today', status_data.get('edgar_filings_symbols_yesterday', 0))

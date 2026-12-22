@@ -1,5 +1,5 @@
 site_name: "Gills Quant Engine (@ Gill-01)"
-site_description: "Unified Parquet Lakehouse, Point-in-Time SEC EDGAR Engine, Panel Backtester, and Live Execution Documentation"
+site_description: "Unified Parquet Lakehouse, Point-in-Time SEC EDGAR Engine, and Data Platform Documentation"
 docs_dir: docs
 site_dir: interface/cache/docs_site
 use_directory_urls: true
@@ -82,11 +82,10 @@ nav:
       - "← Control Portal": "/"
   - Guides & Notebooks:
       - Data Inspection & Parameter Guide: Data_Guide_and_Reference.ipynb
-      - Strategy Backtest Walkthrough: Backtest_Walkthrough.ipynb
   - Architecture & Operations:
       - Global Design Decisions (GDD): GDD.md
       - Lakehouse & Cron Architecture: PROJECT_GUIDE.md
-      - Strategy & Execution Framework: strategies_architecture.md
+      - Legacy Strategy & Execution Archive: legacy_strategy_and_execution_archive.md
       - Web Portal & REST API: web_portal.md
   - API Reference:
       - Data Classes (logic/):
@@ -103,12 +102,3 @@ nav:
           - lib_files: api/lib_files.md
           - lib_time: api/lib_time.md
           - lib_notifications: api/lib_notifications.md
-      - Strategy & Execution Classes (strategies/):
-          - StrategiesBase & DataContext: api/strategies_base.md
-          - TradingDataClasses & Enums: api/trading_dataclasses.md
-          - Backtester & TearSheetAnalytics: api/backtester.md
-          - ExecutionBridge: api/execution_bridge.md
-          - LiveExecutionLoop: api/live_execution_loop.md
-          - StrategyLedger: api/strategy_ledger.md
-          - Paper Runner: api/paper_runner.md
-          - Alpha Strategy Implementations: api/implementations.md

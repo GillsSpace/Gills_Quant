@@ -6,12 +6,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import schwabdev as sd
-from alpaca.trading.client import TradingClient
 from alpaca.data.historical.corporate_actions import CorporateActionsClient
+from alpaca.data.requests import CorporateActionsRequest
 
 from logic.lib_files import DEFAULT_CONFIG, get_config
 from logic.lib_time import now_et
@@ -188,18 +188,6 @@ def create_client_schwab():
         open_browser_for_auth=False,
     )
 
-def create_client_alpaca_trading(paper: bool = True) -> TradingClient:
-    """
-    Creates and returns an Alpaca TradingClient using credentials from secrets/keys.json.
-    """
-    keys = _load_keys()
-
-    return TradingClient(
-        keys['alpaca']['key'],
-        keys['alpaca']['secret'],
-        paper=paper
-    )
-
 def create_client_alpaca_corporate_actions() -> CorporateActionsClient:
     """
     Creates and returns an Alpaca CorporateActionsClient using credentials from secrets/keys.json.
@@ -240,8 +228,10 @@ def ping_schwab_client():
 def ping_alpaca_client():
     st = time.time()
     try:
-        ac = create_client_alpaca_trading()
-        acc = ac.get_account()
+        ac = create_client_alpaca_corporate_actions()
+        end_d = date.today()
+        start_d = end_d - timedelta(days=7)
+        ac.get_corporate_actions(CorporateActionsRequest(symbols=['AAPL'], start=start_d.isoformat(), end=end_d.isoformat()))
         lat = int((time.time() - st) * 1000)
         return {
             'status': 'ok',

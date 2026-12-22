@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{% block title %}Trade{% endblock %}
+
+{% block content %}
+<div style="font-family: Georgia, Garamond, 'Times New Roman', Times, serif; max-width: 1320px; margin: 0 auto; padding: 1.5rem 0;">
+
+    <div style="margin-bottom: 1.5rem;">
+        <h1 style="font-size: 2.3rem; font-weight: bold; color: var(--heading-color); font-style: normal; margin-bottom: 0.25rem;">
+            Trade
+        </h1>
+        <p style="color: var(--sub-color); font-size: 1.05rem; font-style: italic; line-height: 1.5; margin: 0;">
+            Order execution and strategy trading workspace.
+        </p>
+    </div>
+
+    <div class="quant-box" style="padding: 2.5rem 2rem; text-align: center;">
+        <div class="quant-title" style="margin-bottom: 0.65rem;">NO ACTIVE TRADING ENGINES</div>
+        <p style="font-family: var(--font-mono); font-size: 0.85rem; color: var(--card-sub-color); max-width: 600px; margin: 0 auto 1rem auto; line-height: 1.6;">
+            No trading strategies, paper runners, or order execution engines are currently configured.
+        </p>
+        <a href="/docs/legacy_strategy_and_execution_archive/" style="font-family: var(--font-mono); font-size: 0.8rem; color: var(--accent-blue); text-decoration: none;">
+            View Legacy Strategy &amp; Execution Archive &rarr;
+        </a>
+    </div>
+
+</div>
+{% endblock %}

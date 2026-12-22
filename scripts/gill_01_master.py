@@ -42,7 +42,7 @@ from logic.lib_notifications import (
     send_daily_notification,
     send_ntfy_cooldown,
 )
-from logic.lib_time import is_nyse_rth, now_et, round_to_nearest_5m
+from logic.lib_time import now_et, round_to_nearest_5m
 
 
 # ==============================================================================
@@ -149,12 +149,7 @@ def run_tick():
     # if aapl and aapl >= 250.0:
     #     send_ntfy_cooldown("aapl_250", "Price Alert", f"AAPL hit ${aapl:.2f}!", hours=24)
 
-    # 4. Paper Trading (NYSE Regular Hours Only — aware of holidays & 13:00 early closes)
-    if is_nyse_rth(dt_et):
-        from strategies.gill_01_paper_runner import run_paper_tick
-        run_bg("paper_tick", run_paper_tick, date_str, time_str)
-
-    # 5. Daily Highlighted Pipeline (auto catches up if missed; runs on background thread)
+    # 4. Daily Highlighted Pipeline (auto catches up if missed; runs on background thread)
     run_daily("sec_edgar_pipeline", after="03:15", now_time_str=time_str, fn=step_sec_edgar_pipeline)
 
     if token_ok:

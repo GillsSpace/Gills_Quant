@@ -11,7 +11,6 @@ The engine is organized into two decoupled layers with strict file-naming conven
 | Layer | Key Modules | Purpose |
 | :--- | :--- | :--- |
 | **Unified Parquet Lakehouse (`logic/`)** | `DataReader` (`DR`, `Panel`), `DataManager`, `UniverseManager`, `lib_schemas`, `lib_parquet`, `lib_edgar`, `lib_dynamic_filters`, `lib_plots` | Atomic 5-minute Schwab level-1 staging, self-contained monthly Zstd Parquet archives (`SHA256SUMS`), 20-year unadjusted daily OHLCV (`data/historic_daily/`), ~18-year point-in-time SEC EDGAR (`Q` & `FY`), canonical schemas/types (`lib_schemas`), and lazy-by-default columnar/matrix readers. |
-| **Strategy & Execution (`strategies/`)** | `StrategiesBase`, `TradingDataClasses`, `Backtester`, `ExecutionBridge`, `LiveExecutionLoop`, `StrategyLedger`, `gill_01_paper_runner` | Write-once-run-anywhere quantitative alpha framework supporting array-backed backtesting, Alpaca paper trading, and live Schwab execution with virtual sub-portfolio attribution. |
 | **Control Portal (`interface/` & `scripts/`)** | `gill_01_master.py`, `seed_20y_history.py`, `interface/app.py`, `token-server.py` | 5-minute cron orchestrator, courtesy-yielding historical seeder, OAuth token hub, and live Flask diagnostics portal. |
 
 ---
@@ -102,7 +101,8 @@ edgar_q = (
 - **[Global Design Decisions (GDD)](GDD.md)**: Authoritative rules on `5m` vs `1d` stores, survivorship bias, Polars frequency notation, `asset_type`, and `rth` + `start_time`/`end_time`.
 - **[Data Inspection & Parameter Guide](Data_Guide_and_Reference.ipynb)**: Interactive Jupyter notebook documenting schema columns and examples.
 - **[Lakehouse & Cron Architecture](PROJECT_GUIDE.md)**: Complete directory layout, cron schedule (`00:00`–`23:55`), `status.json` schema, and `46` `qVar` / `83` `fVar` dictionaries.
-- **[API Reference — `DataReader` & `Panel`](api/data_reader.md)**, **[`DataManager`](api/data_manager.md)**, and **[`Backtester`](api/backtester.md)**: Live auto-generated signatures, type annotations, and expandable Python source code.
+- **[API Reference — `DataReader` & `Panel`](api/data_reader.md)** and **[`DataManager`](api/data_manager.md)**: Live auto-generated signatures, type annotations, and expandable Python source code.
+- **[Legacy Strategy & Execution Archive](legacy_strategy_and_execution_archive.md)**: Technical record of the removed strategy, backtesting, ledger, and paper-trading stack (including lessons learned for v2).
 
 ---
 

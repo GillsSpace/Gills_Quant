@@ -3,7 +3,7 @@ import os
 import re
 
 from logic.lib_files import read_status
-from logic.lib_time import is_nyse_rth, now_et
+from logic.lib_time import now_et
 
 LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'logs')
 
@@ -38,8 +38,6 @@ def get_cron_pipeline_matrix():
     def get_job_status(event_key, job_time_str):
         if job_time_str == '5-Min Cadence':
             return 'Active'
-        if '16:00' in job_time_str:
-            return 'Active' if is_nyse_rth(now_dt) else 'Standby'
 
         if event_key and event_key in cron_status:
             return cron_status[event_key]
@@ -82,15 +80,6 @@ def get_cron_pipeline_matrix():
             'description': 'Writes daily Schwab fundamental variables & corporate splits/dividends into Parquet Lakehouse (with inline retries).',
             'frequency': 'Daily at 04:00 AM ET',
             'status': get_job_status('daily_fundamentals', '04:00 AM')
-        },
-        {
-            'time': '09:30 – 16:00',
-            'event': 'paper_tick',
-            'name': 'NYSE RTH Paper Trading Runner',
-            'script': 'run_paper_tick(date, time)',
-            'description': 'Runs active paper strategies on each 5m boundary during NYSE regular trading hours (holiday/early-close aware).',
-            'frequency': 'NYSE Open Days 09:30 – Close ET',
-            'status': get_job_status('paper_tick', '09:30 – 16:00')
         },
         {
             'time': '5-Min Cadence',

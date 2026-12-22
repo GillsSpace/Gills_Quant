@@ -55,8 +55,8 @@ A personal project focused on statistical research, quantitative trading, and au
    tailscale serve --bg 8000
    ```
 
-8. **Strategy Framework Documentation**:
-   For detailed strategy architecture, Schwab API actions, and execution pipeline documentation, see [`strategies/START_HERE.md`](file:///home/willse/Gills_Quant/strategies/START_HERE.md).
+8. **Legacy Strategy & Execution Archive**:
+   The previous strategy, backtesting, and paper-trading stack has been archived in [`docs/legacy_strategy_and_execution_archive.md`](docs/legacy_strategy_and_execution_archive.md).
 
 ---
 

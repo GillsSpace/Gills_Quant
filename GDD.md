@@ -63,7 +63,6 @@ Never conflate 5-minute intraday quote storage with multi-decade daily bar histo
 - **Write / Storage / Inventory (`DataManager`)**: Ingestion (`save_qVar_data`, `save_fVar_data`), compaction (`compact_staging_days`, `compact_month`), backfill, and storage inventory (`available_days(freq='5m'|'1d')`, `available_idents(...)`, `get_lakehouse_disk_size_mb()`).
 - **Read / Query (`DataReader` / `DR`)**: Pure `@staticmethod` lazy-by-default (`fmt='lazy'|'polars'|'pandas'`) table readers (`return_*`) and resolution-tiered `Panel` matrix builders (`build_panel_5m`, `build_panel_1d`, `build_panel_1d_historic`).
 - **Matrix Container (`Panel`)**: Single aligned `(T, N)` container with `.to_polars()`, `.to_pandas()`, `.to_numpy()`, `.slice_window()`, and lazy `.to_xarray()`.
-- **Backtesting (`Backtester` + `BacktestDataContext`)**: Zero-copy NumPy cursor over `Panel` + boolean `UniverseMask` (strict zero-lookahead `<= t_idx`).
 
 ---
 
