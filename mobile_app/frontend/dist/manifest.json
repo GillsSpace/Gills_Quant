@@ -1,7 +1,7 @@
 {
-  "short_name": "Schwab Auth",
-  "name": "Schwab Token Updater",
-  "description": "Mobile app to update Charles Schwab OAuth tokens and sync to remote server.",
+  "short_name": "Gills Quant",
+  "name": "Gills Quant @ Gill-01",
+  "description": "Mobile control companion and Charles Schwab OAuth sync for Gills Quant Engine.",
   "icons": [
     {
       "src": "icon-192.png",
@@ -17,8 +17,8 @@
     }
   ],
   "start_url": "/",
-  "background_color": "#0b0f19",
-  "theme_color": "#0b0f19",
+  "background_color": "#0a1628",
+  "theme_color": "#0a1628",
   "display": "standalone",
   "orientation": "portrait"
 }

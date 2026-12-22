@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gq-schwab-sync-v2';
+const CACHE_NAME = 'gq-schwab-sync-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
