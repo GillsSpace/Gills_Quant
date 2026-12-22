@@ -840,6 +840,68 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
             if folder == m_dir:
                 self.assertEqual(parsed["quotes_5m.parquet"], q_digest_before)
 
+    def test_month_needs_compaction_ignores_gap_month_without_5m_quotes(self):
+        """A closed month holding corporate_actions/edgar_filings without quotes_5m/daily must not re-compact forever."""
+        gap_dir = DataManager.data_path / "months" / "2026-11"
+        gap_dir.mkdir(parents=True, exist_ok=True)
+        ps.atomic_write_parquet(pl.DataFrame({"ident": ["AAPL"]}), gap_dir / "corporate_actions.parquet")
+        ps.atomic_write_parquet(pl.DataFrame({"ident": ["AAPL"]}), gap_dir / "edgar_filings.parquet")
+        self.assertFalse(DataManager.month_needs_compaction(2026, 11))
+
+    @patch("logic.DataManager.UM.return_universe_quotes_raw")
+    def test_active_month_compact_removes_merged_past_daily_files(self, mock_raw):
+        """Compacting the active month removes already-merged past daily/*.parquet files while preserving rows."""
+        fake_now = datetime(2026, 12, 22, 23, 45, 0)
+        with patch("logic.lib_parquet.now_et", return_value=fake_now), \
+             patch("logic.DataManager.now_et", return_value=fake_now):
+            for d_str, px in [("2026-12-20", 100.0), ("2026-12-21", 101.0)]:
+                mock_raw.return_value = (pl.DataFrame([{"ident": "AAPL", "quote.mark": px}]), [])
+                DataManager.save_qVar_data(d_str, "16:00")
+            DataManager.compact_staging_days()
+
+            daily_dir = DataManager.data_path / "months" / "2026-12" / "daily"
+            self.assertTrue((daily_dir / "2026-12-20.parquet").exists())
+            self.assertTrue((daily_dir / "2026-12-21.parquet").exists())
+
+            DataManager.compact_month(12, 2026, overwrite_existing=True)
+            self.assertFalse((daily_dir / "2026-12-20.parquet").exists())
+            self.assertFalse((daily_dir / "2026-12-21.parquet").exists())
+            self.assertFalse(DataManager.month_needs_compaction(2026, 12))
+
+            q_df = DataReader.return_schwab_5m(start="2026-12-20", end="2026-12-21", idents="AAPL", fmt="polars")
+            self.assertEqual(len(q_df), 2)
+
+    @patch("logic.lib_clients.fetch_polygon_splits")
+    @patch("logic.lib_clients.create_client_schwab")
+    def test_backfill_new_symbols_skips_polygon_when_ca_all_present(self, mock_client_fn, mock_poly_splits):
+        """When corporate_actions_all.parquet is loaded, symbols with 0 splits must not trigger Polygon 429 calls."""
+        h_dir = DataManager.data_path / "historic_daily"
+        h_dir.mkdir(parents=True, exist_ok=True)
+        ps.safe_write_bars_1d(
+            pl.DataFrame([{"day": date(2026, 12, 18), "ident": "EXISTING", "open": 10.0, "high": 11.0, "low": 9.5, "close": 10.5, "volume": 100, "source": "schwab_quotes_eod"}]),
+            h_dir / "bars_1d.parquet",
+        )
+        ps.atomic_write_parquet(
+            pl.DataFrame([{
+                "ex_date": date(2026, 12, 1),
+                "ident": "OTHER",
+                "action_type": "cash_dividend",
+                "corporate.splitRatio": None,
+                "corporate.divAmount": 0.25,
+                "dividend_type": "CD",
+            }]),
+            h_dir / "corporate_actions_all.parquet",
+        )
+        mock_client = MagicMock()
+        mock_client.price_history.return_value.json.return_value = {
+            "candles": [{"datetime": 1766000000000, "open": 10.0, "high": 10.5, "low": 9.9, "close": 10.2, "volume": 500}]
+        }
+        mock_client_fn.return_value = mock_client
+
+        added = DataManager.backfill_new_symbols_daily_history(["NEWSPAC"])
+        self.assertEqual(added, 1)
+        mock_poly_splits.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

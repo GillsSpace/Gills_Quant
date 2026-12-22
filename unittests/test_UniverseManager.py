@@ -364,6 +364,42 @@ class TestUniverseManager(unittest.TestCase):
         self.assertTrue(any("API rate limit exceeded" in err for err in errors))
         self.assertTrue(any("No quotes retrieved" in err for err in errors))
 
+    @patch("logic.UniverseManager.pd.json_normalize", side_effect=AssertionError("Should not use pd.json_normalize"))
+    @patch("logic.UniverseManager.create_client_schwab")
+    def test_return_universe_quotes_raw_flattens_nested_without_pandas(self, mock_create_client, _mock_norm):
+        """return_universe_quotes_raw flattens nested quote dicts directly into Polars and tracks invalidSymbols."""
+        csv_file = self.universe_dir / "u_test.csv"
+        pd.DataFrame({"name": ["AAPL", "BADSYM"]}).to_csv(csv_file, index=False)
+
+        mock_client = MagicMock()
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "AAPL": {
+                "quote": {"mark": 342.01, "totalVolume": 123456},
+                "reference": {"exchange": "Q", "isShortable": True},
+                "extended": {"mark": 342.10},
+                "regular": {"regularMarketLastPrice": 342.01},
+                "fundamental": {"peRatio": 31.2},
+            },
+            "errors": {"invalidSymbols": ["BADSYM"]},
+        }
+        mock_client.quotes.return_value = mock_response
+        mock_create_client.return_value = mock_client
+
+        df, errors = UniverseManager.return_universe_quotes_raw("u_test")
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(df), 2)
+        aapl = df.filter(df["ident"] == "AAPL").row(0, named=True)
+        self.assertAlmostEqual(aapl["quote.mark"], 342.01)
+        self.assertEqual(aapl["reference.exchange"], "Q")
+        self.assertTrue(aapl["reference.isShortable"])
+        self.assertAlmostEqual(aapl["extended.mark"], 342.10)
+        self.assertAlmostEqual(aapl["regular.regularMarketLastPrice"], 342.01)
+        self.assertAlmostEqual(aapl["fundamental.peRatio"], 31.2)
+        err_row = df.filter(df["ident"] == "errors").row(0, named=True)
+        self.assertEqual(err_row["invalid_symbols"], "BADSYM")
+
     # -------------------------------------------------------------------------
     # 6. Series R Preferreds, Test Symbol Filters & Stale Invalid Pruning
     # -------------------------------------------------------------------------

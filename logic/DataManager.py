@@ -351,7 +351,7 @@ class DataManager:
 
     @staticmethod
     def month_needs_compaction(year: int, month: int) -> bool:
-        """Returns True if YYYY-MM has uncompacted staging/daily files or lacks quotes_5m.parquet."""
+        """Returns True if YYYY-MM has uncompacted staging/daily 5m files."""
         p = ps.get_paths(DataManager.data_path)
         ym = f"{int(year):04d}-{int(month):02d}"
         month_dir = p['months'] / ym
@@ -360,9 +360,6 @@ class DataManager:
             return True
         if p['staging'].exists() and any(s.is_dir() and s.name.startswith(ym) for s in p['staging'].iterdir()):
             return True
-        out_quotes = month_dir / 'quotes_5m.parquet'
-        if month_dir.exists() and not out_quotes.exists():
-            return any(month_dir.glob('*.parquet'))
         return False
 
     @staticmethod
@@ -512,7 +509,7 @@ class DataManager:
                             }
                             for r in sub_sd.iter_rows(named=True)
                         ]
-                    if not splits:
+                    if not splits and ca_df.is_empty():
                         raw_sp = fetch_polygon_splits('2005-01-01', now_et().strftime('%Y-%m-%d'), ticker=sym)
                         splits = [{'date': s['execution_date'], 'ratio': float(s['split_to']) / float(s['split_from'])} for s in raw_sp if float(s.get('split_from') or 0) > 0]
                     if ca_df.is_empty():

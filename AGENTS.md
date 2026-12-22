@@ -27,7 +27,7 @@ Lean operating guide for coding agents. Keep context small, edits minimal, and c
 - **No `data/` clutter**: Dashboard/docs caches go in `interface/cache/` only.
 - **24/7 quote ingestion**: Keep 5m quote collection running 24/7; use `lib_time.py` (`XNYS`) for market-hours/trading-day logic.
 - **Explain auxiliary edits**: Briefly state the rationale for any unrequested/helper edits.
-- **Always commit changes**: Before finishing a task that modifies tracked files, verify `git status` (no secrets/caches) and `git commit` with a clear message. Do not push unless asked.
+- **Always commit and sync to GitHub**: Before finishing a task that modifies tracked files, verify `git status` (no secrets/caches), `git commit` with a clear message, and `git push` to sync with GitHub.
 
 ## 4. Verification Commands
 - **Unit tests** (run after edits):

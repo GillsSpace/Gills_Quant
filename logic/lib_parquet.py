@@ -98,7 +98,7 @@ def atomic_write_parquet(
 def stream_merge_5m_files_sorted(
     parquet_files: list[Path],
     target_path: Path,
-    ident_batch_size: int = 1200,
+    ident_batch_size: int = 400,
     row_group_size: int = 100_000,
 ) -> int:
     """
@@ -566,6 +566,13 @@ def compact_month(
                     for s_dir in list(paths['staging'].iterdir()):
                         if s_dir.is_dir() and s_dir.name.startswith(ym):
                             shutil.rmtree(s_dir, ignore_errors=True)
+            elif daily_files:
+                # Active month: remove already-merged past daily files to avoid duplicate storage & re-reads
+                for df_p in daily_files:
+                    if df_p.stem[:10] < today_str and df_p.exists():
+                        df_p.unlink(missing_ok=True)
+                if daily_dir.exists() and not any(daily_dir.iterdir()):
+                    shutil.rmtree(daily_dir, ignore_errors=True)
     finally:
         if temp_today_pq is not None and temp_today_pq.exists():
             temp_today_pq.unlink(missing_ok=True)

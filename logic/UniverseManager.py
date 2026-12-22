@@ -3,16 +3,34 @@ import json
 import os
 import re
 import time as tm
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 import polars as pl
+import requests
+from requests.adapters import HTTPAdapter
 from tradingview_screener import Column, Query
 
 from logic.lib_clients import create_client_schwab
 from logic.lib_schemas import TV_1D_SCHEMA, TV_LONG_FILE_VARS
 from logic.lib_time import now_et
+
+
+def _flatten_quote_payload(ident: str, payload: dict) -> dict:
+    """Flattens a nested Schwab quote dict into dotted keys without `pd.json_normalize`."""
+    flat: dict = {'ident': ident}
+    stack: list[tuple[str, dict]] = [('', payload)]
+    while stack:
+        prefix, obj = stack.pop()
+        for k, v in obj.items():
+            full_key = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, dict):
+                stack.append((full_key, v))
+            else:
+                flat[full_key] = v
+    return flat
 
 class UniverseManager:
     
@@ -482,57 +500,106 @@ class UniverseManager:
             return (None,error_messages)
 
         client = None
+        session: requests.Session | None = None
         invalid_symbols_accum: list[str] = []
+        batches = [tickers[i:i + 500] for i in range(0, len(tickers), 500)]
+        batch_results: dict[int, dict] = {}
+        batch_errors: dict[int, str] = {}
         try:
             client = create_client_schwab()
-            list_of_quotes = []
-            batch_size = 500
+            is_live_schwab = (
+                isinstance(getattr(client, '_base_api_url', None), str)
+                and hasattr(client, 'tokens')
+                and hasattr(client, 'update_tokens')
+                and hasattr(client, '_format_list')
+                and hasattr(client, '_parse_params')
+            )
 
-            for i in range(0, len(tickers), batch_size):
-                batch = tickers[i:i + batch_size]
-                try:
-                    quotes = client.quotes(batch, fields=fields) if fields is not None else client.quotes(batch)
-                    quotes_dict = quotes.json()
+            if is_live_schwab and len(batches) > 1:
+                client.update_tokens()
+                access_token = getattr(client.tokens, 'access_token', None)
+                base_url = client._base_api_url
+                timeout = getattr(client, 'timeout', 10)
+                session = requests.Session()
+                adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
+                session.mount('https://', adapter)
+                session.mount('http://', adapter)
+                if access_token:
+                    session.headers.update({'Authorization': f'Bearer {access_token}'})
 
-                    if isinstance(quotes_dict, dict) and 'errors' in quotes_dict:
-                        err_obj = quotes_dict.pop('errors', None)
-                        if isinstance(err_obj, dict):
-                            inv = err_obj.get('invalidSymbols') or err_obj.get('invalid_symbols') or []
-                            if isinstance(inv, list):
-                                invalid_symbols_accum.extend([str(s) for s in inv if s])
-                            elif inv:
-                                invalid_symbols_accum.append(str(inv))
+                def _fetch_batch(idx: int, batch: list[str]) -> tuple[int, dict | None, str | None]:
+                    try:
+                        params = client._parse_params({
+                            'symbols': client._format_list(batch),
+                            'fields': fields,
+                            'indicative': False,
+                        })
+                        resp = session.request('GET', f'{base_url}/marketdata/v1/quotes', params=params, timeout=timeout)
+                        if resp.status_code != 200:
+                            # Retry once through schwabdev.Client (auto-refreshes token on 401)
+                            resp = client.quotes(batch, fields=fields) if fields is not None else client.quotes(batch)
+                        return idx, resp.json(), None
+                    except Exception as e:
+                        return idx, None, f"Error fetching quotes for batch {idx + 1}: {str(e)}"
 
-                    list_of_quotes.extend([
-                        {"ident":key, **value}
-                        for key, value in quotes_dict.items()
-                        if isinstance(value, dict)
-                    ])
-
-                    if i + batch_size < len(tickers):
-                        tm.sleep(0.2)  # Rate limiting
-
-                except Exception as e:
-                    error_messages.append(f"Error fetching quotes for batch {i//batch_size+1}: {str(e)}")
-                    # If initial 3 batches failed consecutively with no data retrieved, fail fast
-                    if not list_of_quotes and (i // batch_size) >= 2:
-                        error_messages.append("Aborting quote fetch early: consecutive batches failed with no quotes.")
-                        break
-                    continue
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    for idx, payload, err in pool.map(lambda item: _fetch_batch(item[0], item[1]), enumerate(batches)):
+                        if err is not None:
+                            batch_errors[idx] = err
+                        elif isinstance(payload, dict):
+                            batch_results[idx] = payload
+            else:
+                for idx, batch in enumerate(batches):
+                    try:
+                        quotes = client.quotes(batch, fields=fields) if fields is not None else client.quotes(batch)
+                        quotes_dict = quotes.json()
+                        if isinstance(quotes_dict, dict):
+                            batch_results[idx] = quotes_dict
+                    except Exception as e:
+                        batch_errors[idx] = f"Error fetching quotes for batch {idx + 1}: {str(e)}"
+                        # If initial 3 batches failed consecutively with no data retrieved, fail fast
+                        if not batch_results and idx >= 2:
+                            error_messages.append("Aborting quote fetch early: consecutive batches failed with no quotes.")
+                            break
+                        continue
         finally:
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
             if client is not None and hasattr(client, 'tokens'):
                 try:
                     client.tokens._close()
                 except Exception:
                     pass
 
+        for idx in sorted(batch_errors):
+            error_messages.append(batch_errors[idx])
+
+        flat_rows: list[dict] = []
+        for idx in sorted(batch_results):
+            quotes_dict = batch_results[idx]
+            if 'errors' in quotes_dict:
+                err_obj = quotes_dict.pop('errors', None)
+                if isinstance(err_obj, dict):
+                    inv = err_obj.get('invalidSymbols') or err_obj.get('invalid_symbols') or []
+                    if isinstance(inv, list):
+                        invalid_symbols_accum.extend(str(s) for s in inv if s)
+                    elif inv:
+                        invalid_symbols_accum.append(str(inv))
+
+            for key, value in quotes_dict.items():
+                if isinstance(value, dict):
+                    flat_rows.append(_flatten_quote_payload(key, value))
+
         if invalid_symbols_accum:
             for sym in sorted(set(invalid_symbols_accum)):
-                list_of_quotes.append({"ident": "errors", "invalid_symbols": sym})
+                flat_rows.append({"ident": "errors", "invalid_symbols": sym})
 
-        if not list_of_quotes:
+        if not flat_rows:
             error_messages.append(f"No quotes retrieved for universe {universe_code}.")
-            return (None,error_messages)
+            return (None, error_messages)
 
-        quotes_df = pl.from_pandas(pd.json_normalize(list_of_quotes))
-        return (quotes_df,error_messages)
+        quotes_df = pl.DataFrame(flat_rows, infer_schema_length=None, strict=False)
+        return (quotes_df, error_messages)

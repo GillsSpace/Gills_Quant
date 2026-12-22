@@ -12,6 +12,7 @@ Design Rule:
 
 import sys
 import time as tm
+from datetime import datetime
 from pathlib import Path
 
 root_path = Path.cwd().parent if "__file__" not in globals() else Path(__file__).resolve().parent.parent
@@ -87,7 +88,9 @@ def step_nightly_compaction(date_str: str):
     })
 
     month, year = int(date_str[5:7]), int(date_str[0:4])
-    DM.compact_month(month=month, year=year, overwrite_existing=True)
+    # Compact the active month's quotes_5m.parquet once weekly (Sundays); DataReader reads daily/ directly Mon-Sat
+    if datetime.strptime(date_str[:10], "%Y-%m-%d").weekday() == 6:
+        DM.compact_month(month=month, year=year, overwrite_existing=True)
 
     prev_month = 12 if month == 1 else (month - 1)
     prev_year = year - 1 if month == 1 else year
