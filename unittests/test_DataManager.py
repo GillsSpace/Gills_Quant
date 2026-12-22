@@ -902,6 +902,137 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertEqual(added, 1)
         mock_poly_splits.assert_not_called()
 
+    def test_tradingview_schema_evolution_epoch_dates_and_panel_routing(self):
+        """Verifies backward-compatible TV multi-month reads, epoch-seconds -> Date conversion, and Panel routing."""
+        from logic.DataReader import DR
+        from logic.UniverseManager import UniverseManager as UM
+        from logic.lib_schemas import TV_1D_SCHEMA
+
+        m_old = DataManager.data_path / "months" / "2026-08"
+        m_new = DataManager.data_path / "months" / "2026-12"
+        m_old.mkdir(parents=True, exist_ok=True)
+        m_new.mkdir(parents=True, exist_ok=True)
+
+        # Legacy 10-column universe_1d.parquet
+        legacy_df = pl.DataFrame([{
+            "day": date(2026, 8, 14),
+            "ident": "AAPL",
+            "ticker_tv": "NASDAQ:AAPL",
+            "type": "stock",
+            "exchange": "NASDAQ",
+            "sector": "Electronic Technology",
+            "industry": "Telecommunications Equipment",
+            "close": 248.5,
+            "average_volume_30d_calc": 50_000_000.0,
+            "market_cap_basic": 3.5e12,
+        }])
+        ps.atomic_write_parquet(legacy_df, m_old / "universe_1d.parquet")
+
+        # New 29-column snapshot via UniverseManager._save_universe_1d_snapshot with Unix epoch seconds
+        new_raw = pl.DataFrame([
+            {
+                "ticker": "NASDAQ:AAPL",
+                "name": "AAPL",
+                "type": "stock",
+                "exchange": "NASDAQ",
+                "sector": "Electronic Technology",
+                "industry": "Telecommunications Equipment",
+                "close": 342.01,
+                "average_volume_30d_calc": 40_000_000.0,
+                "market_cap_basic": 5.0e12,
+                "earnings_release_next_date": 1801742400.0,  # 2027-02-04 UTC
+                "earnings_release_date": float("nan"),
+                "earnings_per_share_forecast_next_fq": 2.90,
+                "revenue_forecast_next_fq": 1.56e11,
+                "price_target_1y": 350.40,
+                "price_target_1y_delta": 2.70,
+                "price_earnings_fwd": 36.75,
+                "enterprise_value_ebitda_fwd": 29.04,
+                "float_shares_outstanding": 1.45e10,
+                "float_shares_percent_current": 99.88,
+                "aum": float("nan"),
+                "nav": float("nan"),
+                "nav_discount_premium": float("nan"),
+                "expense_ratio": float("nan"),
+                "fund_flows.1M": float("nan"),
+                "brand": "None",
+                "subtype": "common",
+                "is_primary": True,
+                "country": "United States",
+            },
+            {
+                "ticker": "AMEX:SPY",
+                "name": "SPY",
+                "type": "fund",
+                "exchange": "AMEX",
+                "sector": None,
+                "industry": None,
+                "close": 731.48,
+                "average_volume_30d_calc": 50_000_000.0,
+                "market_cap_basic": None,
+                "earnings_release_next_date": None,
+                "earnings_release_date": None,
+                "earnings_per_share_forecast_next_fq": None,
+                "revenue_forecast_next_fq": None,
+                "price_target_1y": None,
+                "price_target_1y_delta": None,
+                "price_earnings_fwd": None,
+                "enterprise_value_ebitda_fwd": None,
+                "float_shares_outstanding": None,
+                "float_shares_percent_current": None,
+                "aum": 7.84e11,
+                "nav": 731.66,
+                "nav_discount_premium": -0.025,
+                "expense_ratio": 0.0945,
+                "fund_flows.1M": 1.796e10,
+                "brand": "SPDR",
+                "subtype": "etf",
+                "is_primary": True,
+                "country": "United States",
+            },
+        ])
+        with patch.object(UM, "data_months_path", DataManager.data_path / "months"):
+            UM._save_universe_1d_snapshot(new_raw, "u00", day_str="2026-12-22", save_snapshot=True)
+
+        # 1. Heterogeneous multi-month read succeeds with all 29 canonical columns and no SORT BY in lazy head(5)
+        lf = DR.return_tradingview_1d(start="2026-08-01", end="2026-12-31", fmt="lazy")
+        self.assertNotIn("SORT BY", lf.head(5).explain())
+        tv_all = lf.sort(["day", "ident"]).collect()
+        self.assertEqual(set(tv_all.columns), set(TV_1D_SCHEMA.keys()))
+        self.assertEqual(len(tv_all), 3)
+
+        aapl_old = tv_all.filter((pl.col("ident") == "AAPL") & (pl.col("day") == date(2026, 8, 14))).row(0, named=True)
+        self.assertIsNone(aapl_old["aum"])
+        self.assertIsNone(aapl_old["earnings_release_next_date"])
+
+        aapl_new = tv_all.filter((pl.col("ident") == "AAPL") & (pl.col("day") == date(2026, 12, 22))).row(0, named=True)
+        self.assertEqual(aapl_new["earnings_release_next_date"], date(2027, 2, 4))
+        self.assertIsNone(aapl_new["earnings_release_date"])
+        self.assertIsNone(aapl_new["brand"])
+        self.assertTrue(aapl_new["is_primary"])
+        self.assertAlmostEqual(aapl_new["float_shares_percent_current"], 99.88)
+
+        spy_new = tv_all.filter((pl.col("ident") == "SPY") & (pl.col("day") == date(2026, 12, 22))).row(0, named=True)
+        self.assertEqual(spy_new["brand"], "SPDR")
+        self.assertEqual(spy_new["subtype"], "etf")
+        self.assertAlmostEqual(spy_new["fund_flows.1M"], 1.796e10)
+
+        # 2. Panel routing populates all new TV columns seamlessly
+        p = DR.build_panel_1d(
+            ["aum", "float_shares_percent_current", "earnings_release_next_date", "is_primary", "country", "fund_flows.1M"],
+            start="2026-12-22",
+            end="2026-12-22",
+            idents=["AAPL", "SPY"],
+            adjust=False,
+        )
+        self.assertEqual(p.shape, (1, 2))
+        self.assertAlmostEqual(float(p["float_shares_percent_current"][0, 0]), 99.88)
+        self.assertEqual(p["earnings_release_next_date"][0, 0], "2027-02-04")
+        self.assertEqual(p["is_primary"][0, 0], True)
+        self.assertEqual(p["country"][0, 0], "United States")
+        self.assertAlmostEqual(float(p["aum"][0, 1]), 7.84e11)
+        self.assertAlmostEqual(float(p["fund_flows.1M"][0, 1]), 1.796e10)
+
 
 if __name__ == "__main__":
     unittest.main()

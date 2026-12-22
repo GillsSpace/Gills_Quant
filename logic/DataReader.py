@@ -822,8 +822,11 @@ class DataReader:
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
         """
         Reads daily point-in-time `u00` TradingView screener snapshots (`type`, `exchange`,
-        `sector`, `industry`, `close`, `average_volume_30d_calc`, `market_cap_basic`) across
-        `data/months/*/universe_1d.parquet`. Defaults to a Polars `LazyFrame`.
+        `sector`, `industry`, `close`, `average_volume_30d_calc`, `market_cap_basic`,
+        analyst estimates/earnings calendar, free float, ETF/fund metadata & flows, and
+        classification/domicile fields) across `data/months/*/universe_1d.parquet`.
+        Handles schema evolution seamlessly across older 10-column monthly files.
+        Defaults to a Polars `LazyFrame`.
         """
         req_idents = DataReader._resolve_ident_alias(ident, idents)
         at_norm = DataReader._normalize_asset_type(asset_type)
@@ -831,7 +834,19 @@ class DataReader:
         u_files = sorted(p['months'].glob('*/universe_1d.parquet')) if p['months'].exists() else []
         if not u_files:
             return DataReader._format_output(pl.DataFrame(schema=TV_1D_SCHEMA).lazy(), fmt)
-        lf = pl.scan_parquet(u_files)
+        lf = (
+            pl.scan_parquet(u_files[0])
+            if len(u_files) == 1
+            else pl.concat([pl.scan_parquet(f) for f in u_files], how='diagonal_relaxed')
+        )
+        existing_cols = set(lf.collect_schema().names())
+        missing_exprs = [
+            pl.lit(None, dtype=dt).alias(c)
+            for c, dt in TV_1D_SCHEMA.items()
+            if c not in existing_cols
+        ]
+        if missing_exprs:
+            lf = lf.with_columns(missing_exprs)
         if start:
             lf = lf.filter(pl.col('day') >= date.fromisoformat(start[:10]))
         if end:

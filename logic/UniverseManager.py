@@ -187,10 +187,39 @@ class UniverseManager:
             for c in TV_1D_SCHEMA:
                 if c not in snap.columns:
                     snap = snap.with_columns(pl.lit(None).alias(c))
-            snap = snap.select([
-                pl.col(c).cast(dt, strict=False) if dt in (pl.Float64, pl.Int64) else pl.col(c).cast(dt)
-                for c, dt in TV_1D_SCHEMA.items()
-            ])
+
+            cast_exprs: list[pl.Expr] = []
+            for c, dt in TV_1D_SCHEMA.items():
+                src_dt = snap.schema[c]
+                if dt == pl.Date:
+                    if c == 'day' or src_dt == pl.Date:
+                        cast_exprs.append(pl.col(c).cast(pl.Date).alias(c))
+                    elif src_dt in (pl.Utf8, pl.String):
+                        cast_exprs.append(pl.col(c).str.slice(0, 10).str.to_date('%Y-%m-%d', strict=False).alias(c))
+                    else:
+                        # TradingView returns earnings dates as Unix epoch seconds (float/int)
+                        c_f = pl.col(c).cast(pl.Float64, strict=False)
+                        cast_exprs.append(
+                            pl.when(c_f.is_null() | c_f.is_nan() | (c_f <= 0))
+                            .then(None)
+                            .otherwise((c_f * 1000.0).round(0).cast(pl.Int64, strict=False).cast(pl.Datetime('ms')).dt.date())
+                            .alias(c)
+                        )
+                elif dt == pl.Float64:
+                    c_f = pl.col(c).cast(pl.Float64, strict=False)
+                    cast_exprs.append(pl.when(c_f.is_nan()).then(None).otherwise(c_f).alias(c))
+                elif dt == pl.Int64:
+                    cast_exprs.append(pl.col(c).cast(pl.Int64, strict=False).alias(c))
+                elif dt == pl.Boolean:
+                    cast_exprs.append(pl.col(c).cast(pl.Boolean, strict=False).alias(c))
+                elif dt == pl.Utf8:
+                    s = pl.col(c).cast(pl.Utf8, strict=False)
+                    cast_exprs.append(
+                        pl.when(s.is_in(['nan', 'NaN', 'None', ''])).then(None).otherwise(s).alias(c)
+                    )
+                else:
+                    cast_exprs.append(pl.col(c).cast(dt).alias(c))
+            snap = snap.select(cast_exprs)
 
             if out_path.exists():
                 existing = pl.read_parquet(out_path)

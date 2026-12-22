@@ -149,6 +149,17 @@ BARS_1D_SCHEMA: dict[str, pl.DataType] = {
 TV_LONG_FILE_VARS: list[str] = [
     'name', 'type', 'sector', 'exchange', 'industry',
     'close', 'average_volume_30d_calc', 'market_cap_basic',
+    # Analyst estimates & earnings calendar
+    'earnings_release_next_date', 'earnings_release_date',
+    'earnings_per_share_forecast_next_fq', 'revenue_forecast_next_fq',
+    'price_target_1y', 'price_target_1y_delta',
+    'price_earnings_fwd', 'enterprise_value_ebitda_fwd',
+    # Free float
+    'float_shares_outstanding', 'float_shares_percent_current',
+    # ETF / fund metadata & flows
+    'aum', 'nav', 'nav_discount_premium', 'expense_ratio', 'fund_flows.1M', 'brand',
+    # Classification & domicile
+    'subtype', 'is_primary', 'country',
 ]
 
 TV_1D_SCHEMA: dict[str, pl.DataType] = {
@@ -162,6 +173,29 @@ TV_1D_SCHEMA: dict[str, pl.DataType] = {
     'close': pl.Float64,
     'average_volume_30d_calc': pl.Float64,
     'market_cap_basic': pl.Float64,
+    # Analyst estimates & earnings calendar
+    'earnings_release_next_date': pl.Date,
+    'earnings_release_date': pl.Date,
+    'earnings_per_share_forecast_next_fq': pl.Float64,
+    'revenue_forecast_next_fq': pl.Float64,
+    'price_target_1y': pl.Float64,
+    'price_target_1y_delta': pl.Float64,
+    'price_earnings_fwd': pl.Float64,
+    'enterprise_value_ebitda_fwd': pl.Float64,
+    # Free float
+    'float_shares_outstanding': pl.Float64,
+    'float_shares_percent_current': pl.Float64,
+    # ETF / fund metadata & flows
+    'aum': pl.Float64,
+    'nav': pl.Float64,
+    'nav_discount_premium': pl.Float64,
+    'expense_ratio': pl.Float64,
+    'fund_flows.1M': pl.Float64,
+    'brand': pl.Utf8,
+    # Classification & domicile
+    'subtype': pl.Utf8,
+    'is_primary': pl.Boolean,
+    'country': pl.Utf8,
 }
 
 EDGAR_RAW_METRIC_COLS: list[str] = [
@@ -256,6 +290,25 @@ TradingViewVar = Literal[
     'tv.close',
     'average_volume_30d_calc',
     'market_cap_basic',
+    'earnings_release_next_date',
+    'earnings_release_date',
+    'earnings_per_share_forecast_next_fq',
+    'revenue_forecast_next_fq',
+    'price_target_1y',
+    'price_target_1y_delta',
+    'price_earnings_fwd',
+    'enterprise_value_ebitda_fwd',
+    'float_shares_outstanding',
+    'float_shares_percent_current',
+    'aum',
+    'nav',
+    'nav_discount_premium',
+    'expense_ratio',
+    'fund_flows.1M',
+    'brand',
+    'subtype',
+    'is_primary',
+    'country',
 ]
 
 EdgarVar = Literal[
@@ -317,8 +370,5 @@ EDGAR_FVAR_SET: set[str] = {f'fundamental.{c}' for c in ALL_EDGAR_METRIC_COLS} |
 
 CORP_FVAR_SET: set[str] = {'corporate.splitRatio', 'corporate.divAmount'}
 BAR_1D_VAR_SET: set[str] = {'open', 'high', 'low', 'close', 'volume'}
-TV_META_VAR_SET: set[str] = {
-    'ticker_tv', 'type', 'exchange', 'sector', 'industry',
-    'average_volume_30d_calc', 'market_cap_basic',
-}
-UNIVERSE_META_COLS: set[str] = {'sector', 'industry', 'type', 'exchange', 'market_cap_basic', 'average_volume_30d_calc'}
+TV_META_VAR_SET: set[str] = set(TV_1D_SCHEMA) - {'day', 'ident', 'close'}
+UNIVERSE_META_COLS: set[str] = set(TV_1D_SCHEMA) - {'day', 'ident', 'ticker_tv', 'close'}
