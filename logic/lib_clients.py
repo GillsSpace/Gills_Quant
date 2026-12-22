@@ -539,6 +539,36 @@ def validate_tokens_sqlite_file(candidate_path: str | Path) -> tuple[bool, str]:
                 pass
 
 
+def _cleanup_sqlite_sidecars(path: Path, include_main: bool = False) -> None:
+    """Remove SQLite WAL/SHM/journal sidecars (and optionally the main file), ignoring errors."""
+    targets = [path] if include_main else []
+    targets.extend(Path(f"{path}{suffix}") for suffix in ("-wal", "-shm", "-journal"))
+    for p in targets:
+        try:
+            if p.exists():
+                p.unlink()
+        except Exception:
+            pass
+
+
+def _checkpoint_sqlite_db(path: Path) -> None:
+    """Flush WAL frames into the main SQLite file, switch to DELETE journal mode, and drop sidecars."""
+    conn = None
+    try:
+        conn = sqlite3.connect(str(path), timeout=5.0)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute("PRAGMA journal_mode=DELETE")
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    _cleanup_sqlite_sidecars(path, include_main=False)
+
+
 def install_tokens_db(
     source: bytes | str | Path,
     tokens_db: str | Path | None = None,
@@ -559,7 +589,7 @@ def install_tokens_db(
 
     Notes
     -----
-    Validates integrity on a sibling temp file, backs up the prior DB to ``.db.bak``, swaps via ``os.replace``, and clears token alert cooldowns.
+    Validates integrity and checkpoints WAL frames on a sibling temp file, swaps via ``os.replace``, removes any stale ``.db.bak``/WAL sidecars, and clears token alert cooldowns.
     [AI written]
     """
     target = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
@@ -584,19 +614,22 @@ def install_tokens_db(
         if not ok:
             raise ValueError(reason)
 
-        if target.exists():
-            shutil.copy2(target, target.with_suffix(".db.bak"))
+        _checkpoint_sqlite_db(tmp_path)
         os.replace(tmp_path, target)
+        _cleanup_sqlite_sidecars(target, include_main=False)
+
+        stale_bak = target.with_suffix(".db.bak")
+        if stale_bak.exists():
+            try:
+                stale_bak.unlink()
+            except Exception:
+                pass
 
         from logic.lib_notifications import clear_ntfy_cooldown
         clear_ntfy_cooldown("schwab_token", "Gills Quant: Schwab Token Restored", "New Schwab OAuth token installed and verified.")
         return {"status": "Success", "token_status": get_schwab_token_status(target)}
     finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except Exception:
-                pass
+        _cleanup_sqlite_sidecars(tmp_path, include_main=True)
 
 
 def refresh_schwab_tokens(
@@ -663,6 +696,7 @@ def refresh_schwab_tokens(
                 pass
             client = None
 
+        _checkpoint_sqlite_db(work_db)
         install_res = install_tokens_db(work_db, tokens_db=target)
         return {
             "updated": bool(updated),
@@ -675,11 +709,7 @@ def refresh_schwab_tokens(
                 client.tokens._close()
             except Exception:
                 pass
-        if work_db.exists():
-            try:
-                work_db.unlink()
-            except Exception:
-                pass
+        _cleanup_sqlite_sidecars(work_db, include_main=True)
 
 def ping_all_api_clients():
     """Ping Schwab, Alpaca, and SEC EDGAR APIs and return combined health results.

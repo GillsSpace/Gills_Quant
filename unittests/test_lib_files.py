@@ -361,9 +361,10 @@ class TestLibFiles(unittest.TestCase):
             install_tokens_db(b"not a sqlite file at all", tokens_db=target_db)
         self.assertFalse(target_db.exists())
 
-        # Build a valid candidate SQLite tokens.db
+        # Build a valid WAL-mode candidate SQLite tokens.db
         cand = self.test_path / "candidate_tokens.db"
         conn = sqlite3.connect(cand)
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
             "CREATE TABLE schwabdev (access_token_issued TEXT, refresh_token_issued TEXT, access_token TEXT, refresh_token TEXT, id_token TEXT, expires_in INTEGER, token_type TEXT, scope TEXT)"
         )
@@ -379,6 +380,11 @@ class TestLibFiles(unittest.TestCase):
         res = install_tokens_db(cand.read_bytes(), tokens_db=target_db)
         self.assertEqual(res["status"], "Success")
         self.assertTrue(target_db.exists())
+
+        # Re-installing over an existing tokens.db leaves NO .db.bak, .tmp*, -wal, or -shm files
+        res2 = install_tokens_db(cand.read_bytes(), tokens_db=target_db)
+        self.assertEqual(res2["status"], "Success")
+        self.assertEqual([p.name for p in target_db.parent.iterdir()], ["tokens.db"])
 
 if __name__ == '__main__':
     unittest.main()
