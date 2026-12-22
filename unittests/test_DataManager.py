@@ -33,6 +33,17 @@ from logic.lib_edgar import (
 class TestDataManagerAndParquetLakehouse(unittest.TestCase):
 
     def setUp(self):
+        """Create isolated temporary lakehouse/log directories and patch external dependencies.
+
+        Returns
+        -------
+        None
+            Overrides ``DataManager``, ``DataReader``, and ``UniverseManager`` paths for testing.
+
+        Notes
+        -----
+        [AI written]
+        """
         self.test_dir = Path(tempfile.mkdtemp())
 
         self.orig_data_path = DataManager.data_path
@@ -66,6 +77,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         DataReader.data_path = DataManager.data_path
 
     def tearDown(self):
+        """Stop patches, restore class attributes, and remove the temporary test directory.
+
+        Returns
+        -------
+        None
+            Restores global paths and cleans up ``self.test_dir``.
+
+        Notes
+        -----
+        [AI written]
+        """
         self.gen_csv_patcher.stop()
         self.update_status_patcher.stop()
 
@@ -85,6 +107,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     # 1. Directory Setup, Logging & Naming Continuity
     # -------------------------------------------------------------------------
     def test_init_creates_lakehouse_directories_and_preserves_constants(self):
+        """Verify lakehouse directories are initialized and core field count constants are preserved.
+
+        Returns
+        -------
+        None
+            Asserts required subdirectories exist and field lists retain expected lengths.
+
+        Notes
+        -----
+        [AI written]
+        """
         self.assertTrue((DataManager.data_path / 'staging').exists())
         self.assertTrue((DataManager.data_path / 'months').exists())
         self.assertTrue((DataManager.data_path / 'historic_daily').exists())
@@ -96,6 +129,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertIn('fundamental.sharesOutstanding', DataManager.extra_fundamental_fields)
 
     def test_log_error_helpers(self):
+        """Verify symbol and category error logging helpers write to monthly log files.
+
+        Returns
+        -------
+        None
+            Asserts logged tokens appear in the expected monthly error logs.
+
+        Notes
+        -----
+        [AI written]
+        """
         DataManager._log_error_symbols(["BAD1", "BAD2"])
         DataManager._log_error_categories(["F"], "reference.exchange")
         current_month = datetime.now().strftime('%m_%Y')
@@ -103,7 +147,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertIn("F", (DataManager.log_path / f"category_errors__{current_month}.log").read_text())
 
     def test_log_error_symbols_deduplicates_same_day(self):
-        """Identical error symbol sets on the same ET date are logged only once."""
+        """Verify identical symbol error sets are deduplicated within the same ET date.
+
+        Returns
+        -------
+        None
+            Asserts duplicate same-day entries are skipped while changed sets and new days append.
+
+        Notes
+        -----
+        [AI written]
+        """
         day1 = datetime(2026, 12, 8, 10, 0, 0)
         day2 = datetime(2026, 12, 9, 10, 0, 0)
         log_file = DataManager.log_path / "symbol_errors__12_2026.log"
@@ -128,7 +182,24 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     @patch("logic.DataManager.UM.return_universe_quotes_raw")
     @patch("logic.DataManager.UM.return_universe_list", return_value=["AAPL", "TQQQ"])
     def test_save_qvar_non_duplicate_fields_and_zero_sanitization(self, mock_univ, mock_raw):
-        """Verifies 5m staging, extended 0.0 sanitization, HTB booleans, bar_volume_5m, and camelCase invalidSymbols logging."""
+        """Verify 5m staging, extended ``0.0`` sanitization, ``bar_volume_5m``, compaction, and ``Panel`` APIs.
+
+        Parameters
+        ----------
+        mock_univ : MagicMock
+            Patched ``UniverseManager.return_universe_list``.
+        mock_raw : MagicMock
+            Patched ``UniverseManager.return_universe_quotes_raw``.
+
+        Returns
+        -------
+        None
+            Asserts sanitized values, delta volumes, invalid symbol logs, and panel conversions.
+
+        Notes
+        -----
+        [AI written]
+        """
         tick_1 = pl.DataFrame([
             {
                 "ident": "AAPL",
@@ -213,6 +284,24 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     @patch("logic.DataManager.UM.return_universe_quotes_raw")
     @patch("logic.DataManager.UM.return_universe_list", return_value=["AAPL", "FOR_SYM"])
     def test_save_fvar_lossless_categories_and_corporate_actions_fallback(self, mock_univ, mock_raw):
+        """Verify lossless fundamental categories, unseen-code logging, and corporate-action fallbacks.
+
+        Parameters
+        ----------
+        mock_univ : MagicMock
+            Patched ``UniverseManager.return_universe_list``.
+        mock_raw : MagicMock
+            Patched ``UniverseManager.return_universe_quotes_raw``.
+
+        Returns
+        -------
+        None
+            Asserts category preservation, error logging, Schwab fallback, and Alpaca stock dividends.
+
+        Notes
+        -----
+        [AI written]
+        """
         df_fund = pl.DataFrame([
             {
                 "ident": "AAPL",
@@ -281,6 +370,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     # 4. 20-Year Actual-Price Un-Adjustment & EOD Daily Append
     # -------------------------------------------------------------------------
     def test_20y_actual_price_unadjustment_and_pit_panel_historic(self):
+        """Verify split un-adjustment, EOD bar append, and historic daily panel reads.
+
+        Returns
+        -------
+        None
+            Asserts reconstructed actual-price OHLCV and EOD upsert values.
+
+        Notes
+        -----
+        [AI written]
+        """
         # Simulate AAPL 2006 candle ($3.25428575 split-adjusted by 7x and 4x = 28x -> $91.12 actual)
         ts_2006 = int(datetime(2006, 12, 4, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
         ts_2026 = int(datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
@@ -314,9 +414,16 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertEqual(DataManager.available_days("1d"), ["2006-12-04", "2026-12-01", "2026-12-02"])
 
     def test_unadjust_skips_unadjusted_schwab_split(self):
-        """
-        Verify unadjust_schwab_daily_candles() skips splits that Schwab left unadjusted
-        (1:80 reverse split and 10:1 forward split) while unadjusting split-adjusted candles.
+        """Verify ``unadjust_schwab_daily_candles`` avoids double-adjusting raw Schwab splits.
+
+        Returns
+        -------
+        None
+            Asserts reverse/forward unadjusted splits stay untouched while adjusted splits un-adjust.
+
+        Notes
+        -----
+        [AI written]
         """
         d1 = int(datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
         d2 = int(datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
@@ -355,11 +462,16 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertAlmostEqual(df_adj.filter(pl.col("day") == date(2026, 11, 27))["close"][0], 1200.0, places=2)
 
     def test_unadjust_special_dividend_self_verifying(self):
-        """
-        Verify special-dividend add-back:
-        - Schwab-subtracted SC (continuous open across ex-date) is added back & split-scaled
-        - Unadjusted SC (overnight open drops by amt) is ignored
-        - Foreign-currency/outlier CD (>25% yield or >3% overnight drop) is ignored
+        """Verify special-dividend add-back only adjusts continuous Schwab-subtracted events.
+
+        Returns
+        -------
+        None
+            Asserts continuous ``SC`` dividends are added back while unadjusted/outlier events are skipped.
+
+        Notes
+        -----
+        [AI written]
         """
         t0 = int(datetime(2024, 3, 25, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
         t1 = int(datetime(2024, 3, 28, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
@@ -395,6 +507,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     # 5. SEC EDGAR YTD vs Quarterly Separation & Self-Contained Monthly Slice
     # -------------------------------------------------------------------------
     def test_edgar_ytd_vs_quarterly_separation_and_monthly_self_contained_slice(self):
+        """Verify standalone quarterly extraction, monthly baseline sync, and CIK lookup fallbacks.
+
+        Returns
+        -------
+        None
+            Asserts 9m YTD rejection, monthly Parquet baseline inclusion, and slash-ticker CIK resolution.
+
+        Notes
+        -----
+        [AI written]
+        """
         mock_facts = {
             "cik": 320193,
             "facts": {
@@ -447,6 +570,22 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     # -------------------------------------------------------------------------
     @patch("logic.DataManager.UM.return_universe_list", return_value=["SYM00000", "SYM00001"])
     def test_gen_test_db_stats_backup_and_panel_xarray(self, mock_univ):
+        """Verify synthetic lakehouse generation, stats, backups, staging compaction, and xarray export.
+
+        Parameters
+        ----------
+        mock_univ : MagicMock
+            Patched ``UniverseManager.return_universe_list``.
+
+        Returns
+        -------
+        None
+            Asserts stats counts, backup directory creation, disk-size check, and xarray conversion.
+
+        Notes
+        -----
+        [AI written]
+        """
         DataManager.gen_test_db(num_days=3, num_idents=2, start_date="2026-11-10", num_full_nan_idents=0, random_day_skips=False)
         stats = DataManager.return_db_stats()
         self.assertEqual(stats["num_days"], 3)
@@ -467,6 +606,22 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
 
     @patch("logic.lib_edgar.urllib.request.urlopen")
     def test_update_ticker_cik_map_isolated(self, mock_urlopen):
+        """Verify ``update_ticker_cik_map`` parses SEC JSON and writes isolated cache files.
+
+        Parameters
+        ----------
+        mock_urlopen : MagicMock
+            Patched ``urllib.request.urlopen`` returning mock SEC JSON.
+
+        Returns
+        -------
+        None
+            Asserts ``AAPL`` is present in the returned mapping.
+
+        Notes
+        -----
+        [AI written]
+        """
         from logic.lib_edgar import update_ticker_cik_map
         test_cik_file = self.test_dir / "sec_ticker_cik.json"
         test_cik_pq = self.test_dir / "sec_ticker_cik.parquet"
@@ -479,6 +634,24 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     @patch("logic.lib_edgar.get_ticker_cik_map", return_value={"AAPL": "0000320193"})
     @patch("logic.lib_edgar.urllib.request.urlopen")
     def test_efts_and_rss_filing_persistence(self, mock_urlopen, mock_cik_map):
+        """Verify Atom RSS fallback detection and incremental EDGAR store updates.
+
+        Parameters
+        ----------
+        mock_urlopen : MagicMock
+            Patched ``urllib.request.urlopen`` returning mock Atom XML.
+        mock_cik_map : MagicMock
+            Patched ``get_ticker_cik_map`` returning a minimal ticker map.
+
+        Returns
+        -------
+        None
+            Asserts detected filing symbol and non-null updated EDGAR snapshot.
+
+        Notes
+        -----
+        [AI written]
+        """
         from logic.lib_edgar import detect_todays_filing_symbols, update_current_edgar_data_file
         test_filings_file = self.test_dir / "todays_filing_symbols.json"
         test_parquet = self.test_dir / "current_edgar_data.parquet"
@@ -495,11 +668,21 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
 
     @patch("logic.DataManager.UM.return_universe_quotes_raw")
     def test_23h_cross_midnight_sip_reset_and_post_close_eod_snapshot(self, mock_raw):
-        """
-        Verifies 23h/24h session edge cases:
-          1. Continuous cross-midnight bar_volume_5m delta (23:55 -> 00:00) without cumulative spike, preserved across compact_day
-          2. SIP volume reset detection (totalVolume < prev_vol at 04:00) using totalVolume directly instead of clipping to 0
-          3. Post-close EOD bars_1d snapshot at 16:15 ET (regular) & 13:15 ET (Black Friday half-day), skipping holidays
+        """Verify cross-midnight deltas, SIP volume resets, and post-close EOD daily snapshots.
+
+        Parameters
+        ----------
+        mock_raw : MagicMock
+            Patched ``UniverseManager.return_universe_quotes_raw``.
+
+        Returns
+        -------
+        None
+            Asserts preserved 00:00 delta, 04:00 SIP reset, regular/half-day EOD bars, and holiday skip.
+
+        Notes
+        -----
+        [AI written]
         """
         # 1. Prior evening 23:55 tick with 10,000,000 cumulative volume
         mock_raw.return_value = (
@@ -555,7 +738,22 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
 
     @patch("logic.DataManager.UM.return_universe_quotes_raw")
     def test_polars_freq_rth_time_overrides_and_asset_type(self, mock_raw):
-        """Verify Polars freq guardrails, rth + start_time/end_time overrides, and asset_type validation."""
+        """Verify Polars frequency guardrails, RTH time overrides, ``asset_type`` validation, and compaction flags.
+
+        Parameters
+        ----------
+        mock_raw : MagicMock
+            Patched ``UniverseManager.return_universe_quotes_raw``.
+
+        Returns
+        -------
+        None
+            Asserts invalid freq/asset_type errors, resampling results, XNYS caps, and compaction state.
+
+        Notes
+        -----
+        [AI written]
+        """
         for t in ("08:00", "09:30", "12:00", "12:15", "13:00", "15:00", "15:30", "17:00"):
             mock_raw.return_value = (pl.DataFrame([{"ident": "AAPL", "quote.mark": 200.0}]), [])
             DataManager.save_qVar_data("2026-08-14", t)
@@ -605,7 +803,22 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
 
     @patch("logic.DataManager.UM.return_universe_quotes_raw")
     def test_lazy_format_and_tiered_panel_resolution_guardrails(self, mock_raw):
-        """Verifies fmt=('lazy'|'polars'|'pandas') on all 7 readers and tiered build_panel_* resolution."""
+        """Verify ``fmt`` modes on all seven readers, tiered panel builders, and default lazy pushdown.
+
+        Parameters
+        ----------
+        mock_raw : MagicMock
+            Patched ``UniverseManager.return_universe_quotes_raw``.
+
+        Returns
+        -------
+        None
+            Asserts return types, 5m-only rejections, overlay routing, and sort-skipping query plans.
+
+        Notes
+        -----
+        [AI written]
+        """
         import pandas as pd
         from logic.DataReader import DR
 
@@ -758,7 +971,24 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     @patch("logic.lib_edgar.get_ticker_cik_map", return_value={"AAPL": "0000320193", "MSFT": "0000789019"})
     @patch("logic.lib_edgar.urllib.request.urlopen")
     def test_detect_todays_filing_symbols_defaults_to_yesterday_through_today(self, mock_urlopen, mock_cik_map):
-        """03:15 ET EDGAR job must query yesterday..today so prior-day filings after 03:15 ET are not missed."""
+        """Verify ``detect_todays_filing_symbols`` defaults to a ``yesterday..today`` ET query window.
+
+        Parameters
+        ----------
+        mock_urlopen : MagicMock
+            Patched ``urllib.request.urlopen`` returning mock EFTS JSON.
+        mock_cik_map : MagicMock
+            Patched ``get_ticker_cik_map``.
+
+        Returns
+        -------
+        None
+            Asserts EFTS query parameters cover ``startdt=yesterday`` through ``enddt=today``.
+
+        Notes
+        -----
+        [AI written]
+        """
         import json as _json
         from logic.lib_edgar import detect_todays_filing_symbols
 
@@ -780,7 +1010,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertIn("enddt=2026-12-14", req_url)
 
     def test_build_panel_1d_filters_weekends_and_fills_bars_1d_trading_gaps(self):
-        """build_panel_1d excludes weekend fundamentals rows by default and recovers bars_1d-only weekdays."""
+        """Verify ``build_panel_1d`` excludes weekend rows by default and recovers ``bars_1d`` weekdays.
+
+        Returns
+        -------
+        None
+            Asserts NYSE trading-day filtering and ``trading_days_only=False`` behavior.
+
+        Notes
+        -----
+        [AI written]
+        """
         from logic.DataReader import DR
 
         # Fundamentals exist on Thu Dec 3 and weekend Sat Dec 5 / Sun Dec 6, but missed Fri Dec 4
@@ -807,7 +1047,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         self.assertEqual(list(p_all.days), ["2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"])
 
     def test_update_sha256sum_entry_keeps_manifests_valid_across_daily_writes(self):
-        """Daily parquet writers incrementally keep SHA256SUMS consistent without corrupting sibling digests."""
+        """Verify incremental ``SHA256SUMS`` updates preserve sibling digests across daily writes.
+
+        Returns
+        -------
+        None
+            Asserts every manifest digest matches its on-disk Parquet file and sibling digest is unchanged.
+
+        Notes
+        -----
+        [AI written]
+        """
         import hashlib
 
         m_dir = DataManager.data_path / "months" / "2026-12"
@@ -841,7 +1091,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
                 self.assertEqual(parsed["quotes_5m.parquet"], q_digest_before)
 
     def test_month_needs_compaction_ignores_gap_month_without_5m_quotes(self):
-        """A closed month holding corporate_actions/edgar_filings without quotes_5m/daily must not re-compact forever."""
+        """Verify ``month_needs_compaction`` returns ``False`` for closed months lacking 5m quote files.
+
+        Returns
+        -------
+        None
+            Asserts metadata-only months do not trigger endless compaction.
+
+        Notes
+        -----
+        [AI written]
+        """
         gap_dir = DataManager.data_path / "months" / "2026-11"
         gap_dir.mkdir(parents=True, exist_ok=True)
         ps.atomic_write_parquet(pl.DataFrame({"ident": ["AAPL"]}), gap_dir / "corporate_actions.parquet")
@@ -850,7 +1110,22 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
 
     @patch("logic.DataManager.UM.return_universe_quotes_raw")
     def test_active_month_compact_removes_merged_past_daily_files(self, mock_raw):
-        """Compacting the active month removes already-merged past daily/*.parquet files while preserving rows."""
+        """Verify compacting the active month removes merged past ``daily/*.parquet`` files losslessly.
+
+        Parameters
+        ----------
+        mock_raw : MagicMock
+            Patched ``UniverseManager.return_universe_quotes_raw``.
+
+        Returns
+        -------
+        None
+            Asserts past daily files are pruned after compaction while rows remain readable.
+
+        Notes
+        -----
+        [AI written]
+        """
         fake_now = datetime(2026, 12, 22, 23, 45, 0)
         with patch("logic.lib_parquet.now_et", return_value=fake_now), \
              patch("logic.DataManager.now_et", return_value=fake_now):
@@ -874,7 +1149,24 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
     @patch("logic.lib_clients.fetch_polygon_splits")
     @patch("logic.lib_clients.create_client_schwab")
     def test_backfill_new_symbols_skips_polygon_when_ca_all_present(self, mock_client_fn, mock_poly_splits):
-        """When corporate_actions_all.parquet is loaded, symbols with 0 splits must not trigger Polygon 429 calls."""
+        """Verify new-symbol backfill skips Polygon split calls when ``corporate_actions_all.parquet`` exists.
+
+        Parameters
+        ----------
+        mock_client_fn : MagicMock
+            Patched ``create_client_schwab`` factory.
+        mock_poly_splits : MagicMock
+            Patched ``fetch_polygon_splits`` verifying zero unnecessary API calls.
+
+        Returns
+        -------
+        None
+            Asserts one symbol is backfilled and ``fetch_polygon_splits`` is not called.
+
+        Notes
+        -----
+        [AI written]
+        """
         h_dir = DataManager.data_path / "historic_daily"
         h_dir.mkdir(parents=True, exist_ok=True)
         ps.safe_write_bars_1d(
@@ -903,7 +1195,17 @@ class TestDataManagerAndParquetLakehouse(unittest.TestCase):
         mock_poly_splits.assert_not_called()
 
     def test_tradingview_schema_evolution_epoch_dates_and_panel_routing(self):
-        """Verifies backward-compatible TV multi-month reads, epoch-seconds -> Date conversion, and Panel routing."""
+        """Verify heterogeneous TradingView multi-month reads, epoch-date conversion, and panel routing.
+
+        Returns
+        -------
+        None
+            Asserts 29-column schema unification, lazy plan pushdown, and new column routing in ``build_panel_1d``.
+
+        Notes
+        -----
+        [AI written]
+        """
         from logic.DataReader import DR
         from logic.UniverseManager import UniverseManager as UM
         from logic.lib_schemas import TV_1D_SCHEMA

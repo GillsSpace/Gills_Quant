@@ -74,6 +74,30 @@ class Panel:
         days: np.ndarray | None = None,
         times: np.ndarray | None = None,
     ):
+        """Initialize an aligned 2D ``(T, N)`` multi-variable panel container.
+
+        Parameters
+        ----------
+        arrays : dict[str, np.ndarray]
+            Mapping of variable names to 2D NumPy matrices shaped ``(T, N)``.
+        ts : np.ndarray
+            Time axis array of length ``T`` (datetimes or date strings).
+        idents : list[str]
+            Ordered list of ``N`` ticker symbols matching matrix columns.
+        days : np.ndarray or None, optional
+            Optional date string array aligned with ``ts``; derived from ``ts`` when ``None``.
+        times : np.ndarray or None, optional
+            Optional ``HH:MM`` time string array for intraday panels.
+
+        Returns
+        -------
+        None
+            Stores panel arrays and coordinate axes on the instance.
+
+        Notes
+        -----
+        [AI written]
+        """
         self._arrays = arrays
         self.ts = ts
         self.idents = list(idents)
@@ -82,13 +106,51 @@ class Panel:
 
     @property
     def vars(self) -> list[str]:
+        """Return the list of variable names stored in this panel.
+
+        Returns
+        -------
+        list[str]
+            Variable keys present in ``self._arrays``.
+
+        Notes
+        -----
+        [AI written]
+        """
         return list(self._arrays.keys())
 
     @property
     def shape(self) -> tuple[int, int]:
+        """Return the ``(T, N)`` dimensions of this panel.
+
+        Returns
+        -------
+        tuple[int, int]
+            Tuple of ``(num_timestamps, num_symbols)``.
+
+        Notes
+        -----
+        [AI written]
+        """
         return (len(self.ts), len(self.idents))
 
     def _resolve_var(self, var: str | None = None) -> str:
+        """Resolve an explicit variable name or default when the panel holds a single variable.
+
+        Parameters
+        ----------
+        var : str or None, optional
+            Requested variable name; required if the panel contains multiple variables.
+
+        Returns
+        -------
+        str
+            Validated variable key present in ``self._arrays``.
+
+        Notes
+        -----
+        [AI written]
+        """
         if var is not None:
             if var not in self._arrays:
                 raise KeyError(f"Variable '{var}' not in Panel (available: {self.vars}).")
@@ -98,16 +160,83 @@ class Panel:
         raise ValueError(f"Panel holds multiple variables {self.vars}; specify `var=...`.")
 
     def __getitem__(self, var: str) -> np.ndarray:
+        """Return the 2D NumPy matrix for the requested variable.
+
+        Parameters
+        ----------
+        var : str
+            Variable key stored in the panel.
+
+        Returns
+        -------
+        np.ndarray
+            2D array shaped ``(T, N)`` for ``var``.
+
+        Notes
+        -----
+        [AI written]
+        """
         return self._arrays[var]
 
     def __contains__(self, var: str) -> bool:
+        """Check whether a variable name is present in the panel.
+
+        Parameters
+        ----------
+        var : str
+            Variable name to test for membership.
+
+        Returns
+        -------
+        bool
+            ``True`` if ``var`` exists in the panel.
+
+        Notes
+        -----
+        [AI written]
+        """
         return var in self._arrays
 
     def to_numpy(self, var: str | None = None) -> np.ndarray:
+        """Return the 2D NumPy matrix for ``var`` (or the sole panel variable).
+
+        Parameters
+        ----------
+        var : str or None, optional
+            Variable name to extract; optional only for single-variable panels.
+
+        Returns
+        -------
+        np.ndarray
+            2D array shaped ``(T, N)``.
+
+        Notes
+        -----
+        [AI written]
+        """
         return self._arrays[self._resolve_var(var)]
 
     def slice_window(self, end_idx: int, lookback: int | None = None, var: str | None = None) -> np.ndarray:
-        """Zero-copy NumPy slice `arr[start : end_idx + 1]` strictly enforcing `<= end_idx`."""
+        """Return a zero-copy NumPy slice ending strictly at ``end_idx``.
+
+        Parameters
+        ----------
+        end_idx : int
+            Inclusive row index upper bound enforcing no future lookahead.
+        lookback : int or None, optional
+            Maximum number of trailing rows to include; uses all rows from index 0 if ``None``.
+        var : str or None, optional
+            Variable name to slice; optional only for single-variable panels.
+
+        Returns
+        -------
+        np.ndarray
+            View ``arr[start : end_idx + 1]`` of the underlying matrix.
+
+        Notes
+        -----
+        [AI written]
+        """
         arr = self._arrays[self._resolve_var(var)]
         if end_idx < 0 or arr.shape[0] == 0:
             return arr[:0]
@@ -116,6 +245,22 @@ class Panel:
         return arr[start:stop]
 
     def to_polars(self, var: str | None = None) -> pl.DataFrame:
+        """Convert a single panel variable into a wide Polars DataFrame.
+
+        Parameters
+        ----------
+        var : str or None, optional
+            Variable name to export; optional only for single-variable panels.
+
+        Returns
+        -------
+        pl.DataFrame
+            Wide DataFrame indexed by ``ts`` (intraday) or ``day`` (daily) with one column per symbol.
+
+        Notes
+        -----
+        [AI written]
+        """
         arr = self._arrays[self._resolve_var(var)]
         idx_name = 'ts' if self.times is not None else 'day'
         data: dict[str, Any] = {idx_name: self.ts}
@@ -124,9 +269,36 @@ class Panel:
         return pl.DataFrame(data)
 
     def to_pandas(self, var: str | None = None) -> pd.DataFrame:
+        """Convert a single panel variable into a wide pandas DataFrame.
+
+        Parameters
+        ----------
+        var : str or None, optional
+            Variable name to export; optional only for single-variable panels.
+
+        Returns
+        -------
+        pd.DataFrame
+            Wide DataFrame indexed by ``self.ts`` with ticker symbols as columns.
+
+        Notes
+        -----
+        [AI written]
+        """
         return pd.DataFrame(self._arrays[self._resolve_var(var)], index=self.ts, columns=self.idents)
 
     def to_xarray(self):
+        """Convert all panel variables into an ``xarray.Dataset``.
+
+        Returns
+        -------
+        xarray.Dataset
+            Dataset with dimensions ``('ts'|'day', 'ident')`` and optional ``day``/``time`` coordinates.
+
+        Notes
+        -----
+        [AI written]
+        """
         import xarray as xr
         coord_name = 'ts' if self.times is not None else 'day'
         data_vars = {k: ([coord_name, 'ident'], v) for k, v in self._arrays.items()}
@@ -137,6 +309,17 @@ class Panel:
         return xr.Dataset(data_vars=data_vars, coords=coords)
 
     def __repr__(self) -> str:
+        """Return a concise string summary of the panel dimensions and variables.
+
+        Returns
+        -------
+        str
+            Representation in the form ``Panel(T=..., N=..., vars=[...])``.
+
+        Notes
+        -----
+        [AI written]
+        """
         return f"Panel(T={len(self.ts)}, N={len(self.idents)}, vars={self.vars})"
 
 
@@ -150,6 +333,17 @@ class DataReader:
 
     @staticmethod
     def _get_data_path() -> Path:
+        """Resolve the active Lakehouse root data directory.
+
+        Returns
+        -------
+        Path
+            Explicit ``DataReader.data_path`` if overridden, otherwise ``DataManager.data_path``.
+
+        Notes
+        -----
+        [AI written]
+        """
         if Path(DataReader.data_path) != Path(DEFAULT_DATA_PATH):
             return Path(DataReader.data_path)
         from logic.DataManager import DataManager
@@ -157,10 +351,32 @@ class DataReader:
 
     @staticmethod
     def paths() -> dict[str, Path]:
+        """Return canonical Lakehouse subdirectory paths for the active root directory.
+
+        Returns
+        -------
+        dict[str, Path]
+            Directory mapping returned by ``lib_parquet.get_paths``.
+
+        Notes
+        -----
+        [AI written]
+        """
         return get_paths(DataReader._get_data_path())
 
     @staticmethod
     def has_parquet_data() -> bool:
+        """Check whether any staging or monthly Parquet files exist in the Lakehouse.
+
+        Returns
+        -------
+        bool
+            ``True`` if at least one Parquet data file is present.
+
+        Notes
+        -----
+        [AI written]
+        """
         p = DataReader.paths()
         if (p['staging'] / 'latest.parquet').exists():
             return True
@@ -172,6 +388,24 @@ class DataReader:
 
     @staticmethod
     def _should_sort(sort: bool | None, fmt: ReturnFmt) -> bool:
+        """Determine whether a query should sort its output rows.
+
+        Parameters
+        ----------
+        sort : bool or None
+            Explicit sort flag override, or ``None`` to use format-based default.
+        fmt : ReturnFmt
+            Output format (``'lazy'``, ``'polars'``, or ``'pandas'``).
+
+        Returns
+        -------
+        bool
+            ``True`` if sorting should be applied (default ``False`` for lazy queries).
+
+        Notes
+        -----
+        [AI written]
+        """
         if sort is not None:
             return bool(sort)
         return str(fmt).lower().strip() != 'lazy'
@@ -181,6 +415,24 @@ class DataReader:
         lf: pl.LazyFrame,
         fmt: ReturnFmt = 'lazy',
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
+        """Materialize or pass through a Polars ``LazyFrame`` in the requested format.
+
+        Parameters
+        ----------
+        lf : pl.LazyFrame
+            Query result lazy frame.
+        fmt : ReturnFmt, optional
+            Desired return format: ``'lazy'``, ``'polars'``, or ``'pandas'``.
+
+        Returns
+        -------
+        pl.LazyFrame or pl.DataFrame or pd.DataFrame
+            Output frame in the requested format.
+
+        Notes
+        -----
+        [AI written]
+        """
         f_norm = str(fmt).lower().strip()
         if f_norm == 'lazy':
             return lf
@@ -192,6 +444,24 @@ class DataReader:
 
     @staticmethod
     def _reject_5m_vars(var_list: Sequence[str], caller: str) -> None:
+        """Raise ``ValueError`` if any 5-minute-only quote variables are requested from a daily builder.
+
+        Parameters
+        ----------
+        var_list : Sequence[str]
+            Variable names requested by the caller.
+        caller : str
+            Name of the calling method included in the error message.
+
+        Returns
+        -------
+        None
+            Raises ``ValueError`` if disallowed 5m-only variables are present.
+
+        Notes
+        -----
+        [AI written]
+        """
         bad = [v for v in var_list if v in QUOTES_5M_ONLY_VARS]
         if bad:
             raise ValueError(
@@ -207,10 +477,23 @@ class DataReader:
         start_dt: date | None = None,
         end_dt: date | None = None,
     ) -> list[tuple[str, Path, set[date] | None]]:
-        """
-        Deterministically resolves 5m Parquet files without duplicate days across tiers:
-          Priority per day: live staging/YYYY-MM-DD/ (today) > months/YYYY-MM/daily/YYYY-MM-DD.parquet > months/YYYY-MM/quotes_5m.parquet.
-        Returns list of (kind, path, exclude_days_set).
+        """Resolve non-overlapping 5-minute Parquet sources across staging, daily, and monthly tiers.
+
+        Parameters
+        ----------
+        start_dt : date or None, optional
+            Optional inclusive lower date bound for pruning files.
+        end_dt : date or None, optional
+            Optional inclusive upper date bound for pruning files.
+
+        Returns
+        -------
+        list[tuple[str, Path, set[date] or None]]
+            Tuples of ``(kind, path, exclude_days_set)`` prioritizing staging > daily > monthly.
+
+        Notes
+        -----
+        [AI written]
         """
         p = DataReader.paths()
         staging_days: dict[date, Path] = {}
@@ -275,6 +558,26 @@ class DataReader:
         start: str | None = None,
         end: str | None = None,
     ) -> list[str]:
+        """Return sorted available trading dates for the ``'5m'`` or ``'1d'`` Lakehouse store.
+
+        Parameters
+        ----------
+        freq : DataFreq, optional
+            Target store resolution (``'5m'`` or ``'1d'``).
+        start : str or None, optional
+            Optional inclusive ``YYYY-MM-DD`` start bound.
+        end : str or None, optional
+            Optional inclusive ``YYYY-MM-DD`` end bound.
+
+        Returns
+        -------
+        list[str]
+            Sorted list of available ``YYYY-MM-DD`` date strings.
+
+        Notes
+        -----
+        [AI written]
+        """
         f_norm = str(freq).lower().strip()
         if f_norm not in ('5m', '1d'):
             raise ValueError(f"Unsupported freq '{freq}' for available_days(). Expected '5m' or '1d'.")
@@ -324,6 +627,22 @@ class DataReader:
 
     @staticmethod
     def _normalize_asset_type(asset_type: str) -> str:
+        """Normalize an ``asset_type`` filter string into canonical lowercase form.
+
+        Parameters
+        ----------
+        asset_type : str
+            Raw asset-type label (e.g., ``'stock'``, ``'etf'``, ``'all'``).
+
+        Returns
+        -------
+        str
+            Canonical asset-type filter string.
+
+        Notes
+        -----
+        [AI written]
+        """
         at_norm = str(asset_type).lower().strip()
         if at_norm == 'all':
             return 'all'
@@ -339,6 +658,26 @@ class DataReader:
         end: str | None = None,
         asset_type: AssetType = 'all',
     ) -> list[str]:
+        """Return sorted ticker symbols available in the Lakehouse within optional filters.
+
+        Parameters
+        ----------
+        start : str or None, optional
+            Optional inclusive ``YYYY-MM-DD`` start date bound.
+        end : str or None, optional
+            Optional inclusive ``YYYY-MM-DD`` end date bound.
+        asset_type : AssetType, optional
+            Asset-type filter (default ``'all'``).
+
+        Returns
+        -------
+        list[str]
+            Sorted list of matching ticker symbols.
+
+        Notes
+        -----
+        [AI written]
+        """
         s_dt = date.fromisoformat(start[:10]) if start else None
         e_dt = date.fromisoformat(end[:10]) if end else None
         p = DataReader.paths()
@@ -387,9 +726,21 @@ class DataReader:
     def return_latest_schwab_5m(
         fmt: ReturnFmt = 'lazy',
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
-        """
-        Returns the most recent 5-minute snapshot (`staging/latest.parquet`, falling back
-        to the latest populated 5m slot on disk). Defaults to a Polars `LazyFrame`.
+        """Return the most recent 5-minute quote snapshot across the universe.
+
+        Parameters
+        ----------
+        fmt : ReturnFmt, optional
+            Output format: ``'lazy'`` (default), ``'polars'``, or ``'pandas'``.
+
+        Returns
+        -------
+        pl.LazyFrame or pl.DataFrame or pd.DataFrame
+            Snapshot from ``staging/latest.parquet``, falling back to the latest populated 5m slot.
+
+        Notes
+        -----
+        [AI written]
         """
         p = DataReader.paths()
         latest_p = p['staging'] / 'latest.parquet'
@@ -412,9 +763,23 @@ class DataReader:
 
     @staticmethod
     def price(ident: str, field: str = 'quote.mark') -> float | None:
-        """
-        1-line helper returning the latest price (`quote.mark`, falling back to `quote.lastPrice`)
-        for `ident` from `staging/latest.parquet` in <2 ms. Ideal for quick alerts in `gill_01_master.py`.
+        """Return the latest scalar quote price for a single symbol from ``staging/latest.parquet``.
+
+        Parameters
+        ----------
+        ident : str
+            Ticker symbol to look up.
+        field : str, optional
+            Primary quote field to read (default ``'quote.mark'``; falls back to ``'quote.lastPrice'``).
+
+        Returns
+        -------
+        float or None
+            Latest finite price value, or ``None`` if unavailable.
+
+        Notes
+        -----
+        [AI written]
         """
         snap = DataReader.return_latest_schwab_5m(fmt='polars')
         if snap.is_empty():
@@ -431,6 +796,24 @@ class DataReader:
 
     @staticmethod
     def _reject_date_as_arg(val: Any, arg_name: str) -> None:
+        """Raise ``ValueError`` if a ``YYYY-MM-DD`` date string is passed in a symbol/var argument.
+
+        Parameters
+        ----------
+        val : Any
+            Value or sequence of values passed to ``arg_name``.
+        arg_name : str
+            Parameter name reported in the error message.
+
+        Returns
+        -------
+        None
+            Raises ``ValueError`` when a date-formatted string is detected.
+
+        Notes
+        -----
+        [AI written]
+        """
         if val is None:
             return
         items = [val] if isinstance(val, str) else list(val)
@@ -454,6 +837,24 @@ class DataReader:
         ident: str | Sequence[str] | None,
         idents: str | Sequence[str] | None,
     ) -> list[str] | None:
+        """Normalize mutually exclusive ``ident`` and ``idents`` arguments into a symbol list.
+
+        Parameters
+        ----------
+        ident : str or Sequence[str] or None
+            Legacy singular alias for ``idents``.
+        idents : str or Sequence[str] or None
+            Preferred symbol or sequence of symbols.
+
+        Returns
+        -------
+        list[str] or None
+            List of ticker symbols, or ``None`` when neither argument is supplied.
+
+        Notes
+        -----
+        [AI written]
+        """
         if ident is not None and idents is not None:
             raise ValueError("Pass either 'ident' or 'idents', not both.")
         raw = idents if idents is not None else ident
@@ -464,6 +865,22 @@ class DataReader:
 
     @staticmethod
     def _normalize_adjust(adjust: bool | str) -> AdjustMode:
+        """Normalize a boolean or string adjustment setting into a canonical ``AdjustMode``.
+
+        Parameters
+        ----------
+        adjust : bool or str
+            Adjustment flag (``True`` -> ``'total_return'``, ``False`` -> ``'none'``) or mode string.
+
+        Returns
+        -------
+        AdjustMode
+            One of ``'none'``, ``'split'``, or ``'total_return'``.
+
+        Notes
+        -----
+        [AI written]
+        """
         if isinstance(adjust, bool):
             return 'total_return' if adjust else 'none'
         adj_norm = str(adjust).lower().strip()
@@ -473,6 +890,22 @@ class DataReader:
 
     @staticmethod
     def _parse_intraday_freq_minutes(freq: str) -> int:
+        """Parse an intraday Polars duration string into a multiple of 5 minutes.
+
+        Parameters
+        ----------
+        freq : str
+            Frequency label such as ``'5m'``, ``'15m'``, ``'30m'``, or ``'1h'``.
+
+        Returns
+        -------
+        int
+            Interval length in minutes (positive multiple of 5).
+
+        Notes
+        -----
+        [AI written]
+        """
         f_norm = str(freq).lower().strip()
         if f_norm == '5m':
             return 5
@@ -498,6 +931,28 @@ class DataReader:
         cal_end: date,
         apply_close_cap: bool,
     ) -> pl.LazyFrame:
+        """Filter a lazy intraday frame to open NYSE sessions and optional early-close caps.
+
+        Parameters
+        ----------
+        lf : pl.LazyFrame
+            Lazy frame containing ``day`` and ``time`` columns.
+        cal_start : date
+            Inclusive calendar start date.
+        cal_end : date
+            Inclusive calendar end date.
+        apply_close_cap : bool
+            If ``True``, cap timestamps on early-close sessions at the NYSE half-day close time.
+
+        Returns
+        -------
+        pl.LazyFrame
+            Filtered lazy frame restricted to valid NYSE sessions.
+
+        Notes
+        -----
+        [AI written]
+        """
         if cal_start > cal_end:
             return lf.filter(pl.lit(False))
         day_strs = get_nyse_trading_days(cal_start.isoformat(), cal_end.isoformat())
@@ -534,9 +989,43 @@ class DataReader:
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
-        """
-        Reads 5-minute Schwab quotes across staging and monthly Parquet tiers with full
-        predicate and column pushdown. Defaults to returning a Polars `LazyFrame`.
+        """Read 5-minute Schwab quotes across staging and monthly Parquet tiers.
+
+        Parameters
+        ----------
+        vars : QuoteVar or Sequence[QuoteVar] or None, optional
+            Subset of quote columns to project; returns all columns when ``None``.
+        idents : str or Sequence[str] or None, optional
+            Optional ticker symbol or sequence of symbols to filter.
+        start : str or None, optional
+            Inclusive ``YYYY-MM-DD`` start date bound.
+        end : str or None, optional
+            Inclusive ``YYYY-MM-DD`` end date bound.
+        day : str or None, optional
+            Shorthand for a single ``YYYY-MM-DD`` trading day.
+        rth : bool, optional
+            If ``True``, filter rows to NYSE regular trading hours.
+        start_time : str or None, optional
+            Optional inclusive ``HH:MM`` ET start time filter.
+        end_time : str or None, optional
+            Optional inclusive ``HH:MM`` ET end time filter.
+        freq : str, optional
+            Intraday sampling frequency (default ``'5m'``).
+        fmt : ReturnFmt, optional
+            Output format: ``'lazy'`` (default), ``'polars'``, or ``'pandas'``.
+        sort : bool or None, optional
+            Whether to sort output rows; defaults to ``False`` for lazy frames.
+        ident : str or Sequence[str] or None, optional
+            Legacy singular alias for ``idents``.
+
+        Returns
+        -------
+        pl.LazyFrame or pl.DataFrame or pd.DataFrame
+            Filtered 5-minute quotes frame with predicate and column pushdown.
+
+        Notes
+        -----
+        [AI written]
         """
         step_m = DataReader._parse_intraday_freq_minutes(freq)
 
@@ -643,9 +1132,33 @@ class DataReader:
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
-        """
-        Reads daily Schwab fundamental & reference variables from `data/months/*/fundamentals_1d.parquet`.
-        Defaults to returning a Polars `LazyFrame`.
+        """Read daily Schwab fundamental and reference fields from monthly Parquet archives.
+
+        Parameters
+        ----------
+        vars : FundamentalVar or Sequence[FundamentalVar] or None, optional
+            Subset of fundamental columns to project; returns all columns when ``None``.
+        idents : str or Sequence[str] or None, optional
+            Optional ticker symbol or sequence of symbols to filter.
+        start : str or None, optional
+            Inclusive ``YYYY-MM-DD`` start date bound.
+        end : str or None, optional
+            Inclusive ``YYYY-MM-DD`` end date bound.
+        fmt : ReturnFmt, optional
+            Output format: ``'lazy'`` (default), ``'polars'``, or ``'pandas'``.
+        sort : bool or None, optional
+            Whether to sort output rows; defaults to ``False`` for lazy frames.
+        ident : str or Sequence[str] or None, optional
+            Legacy singular alias for ``idents``.
+
+        Returns
+        -------
+        pl.LazyFrame or pl.DataFrame or pd.DataFrame
+            Daily Schwab fundamentals frame from ``data/months/*/fundamentals_1d.parquet``.
+
+        Notes
+        -----
+        [AI written]
         """
         p = DataReader.paths()
         f_files = sorted(p['months'].glob('*/fundamentals_1d.parquet')) if p['months'].exists() else []
@@ -694,9 +1207,33 @@ class DataReader:
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
-        """
-        Reads splits and cash dividends from `corporate_actions.parquet` (or 20-year
-        `corporate_actions_all.parquet` when `use_all_history=True`). Defaults to a Polars `LazyFrame`.
+        """Read stock splits and cash dividends from Lakehouse corporate-actions stores.
+
+        Parameters
+        ----------
+        idents : str or Sequence[str] or None, optional
+            Optional ticker symbol or sequence of symbols to filter.
+        start : str or None, optional
+            Inclusive ``YYYY-MM-DD`` start ex-date bound.
+        end : str or None, optional
+            Inclusive ``YYYY-MM-DD`` end ex-date bound.
+        use_all_history : bool, optional
+            If ``True``, read 20-year ``corporate_actions_all.parquet`` instead of monthly files.
+        fmt : ReturnFmt, optional
+            Output format: ``'lazy'`` (default), ``'polars'``, or ``'pandas'``.
+        sort : bool or None, optional
+            Whether to sort output rows; defaults to ``False`` for lazy frames.
+        ident : str or Sequence[str] or None, optional
+            Legacy singular alias for ``idents``.
+
+        Returns
+        -------
+        pl.LazyFrame or pl.DataFrame or pd.DataFrame
+            Corporate-actions frame indexed by ex-date and symbol.
+
+        Notes
+        -----
+        [AI written]
         """
         p = DataReader.paths()
         all_ca = p['historic_daily'] / 'corporate_actions_all.parquet'
@@ -734,9 +1271,35 @@ class DataReader:
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
-        """
-        Reads point-in-time SEC EDGAR XBRL filings indexed by `filed_date` & `period_end`.
-        Defaults to returning a Polars `LazyFrame`.
+        """Read point-in-time SEC EDGAR XBRL filings indexed by ``filed_date`` and ``period_end``.
+
+        Parameters
+        ----------
+        idents : str or Sequence[str] or None, optional
+            Optional ticker symbol or sequence of symbols to filter.
+        as_of_end : str or None, optional
+            Inclusive ``YYYY-MM-DD`` upper bound on ``filed_date`` to prevent lookahead.
+        period_type : str, optional
+            Filing period classification (``'Q'`` for quarterly or ``'FY'`` for annual).
+        use_all_history : bool, optional
+            If ``True``, read ``edgar_filings_all.parquet`` rather than monthly archives.
+        latest_period_only : bool, optional
+            If ``True``, retain only the latest reported filing per period.
+        fmt : ReturnFmt, optional
+            Output format: ``'lazy'`` (default), ``'polars'``, or ``'pandas'``.
+        sort : bool or None, optional
+            Whether to sort output rows; defaults to ``False`` for lazy frames.
+        ident : str or Sequence[str] or None, optional
+            Legacy singular alias for ``idents``.
+
+        Returns
+        -------
+        pl.LazyFrame or pl.DataFrame or pd.DataFrame
+            Point-in-time SEC EDGAR filings frame.
+
+        Notes
+        -----
+        [AI written]
         """
         p = DataReader.paths()
         req_idents = DataReader._resolve_ident_alias(ident, idents)
@@ -790,9 +1353,31 @@ class DataReader:
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
-        """
-        Reads raw 20-year ACTUAL (unadjusted as-traded) daily OHLCV rows from
-        `data/historic_daily/bars_1d.parquet` with predicate pushdown. Defaults to a Polars `LazyFrame`.
+        """Read unadjusted 20-year daily OHLCV bars from ``historic_daily/bars_1d.parquet``.
+
+        Parameters
+        ----------
+        idents : str or Sequence[str] or None, optional
+            Optional ticker symbol or sequence of symbols to filter.
+        start : str or None, optional
+            Inclusive ``YYYY-MM-DD`` start date bound.
+        end : str or None, optional
+            Inclusive ``YYYY-MM-DD`` end date bound.
+        fmt : ReturnFmt, optional
+            Output format: ``'lazy'`` (default), ``'polars'``, or ``'pandas'``.
+        sort : bool or None, optional
+            Whether to sort output rows; defaults to ``False`` for lazy frames.
+        ident : str or Sequence[str] or None, optional
+            Legacy singular alias for ``idents``.
+
+        Returns
+        -------
+        pl.LazyFrame or pl.DataFrame or pd.DataFrame
+            Unadjusted actual-price daily OHLCV frame with predicate pushdown.
+
+        Notes
+        -----
+        [AI written]
         """
         req_idents = DataReader._resolve_ident_alias(ident, idents)
         bars_file = DataReader.paths()['historic_daily'] / 'bars_1d.parquet'
@@ -820,13 +1405,34 @@ class DataReader:
         *,
         ident: str | Sequence[str] | None = None,
     ) -> pl.LazyFrame | pl.DataFrame | pd.DataFrame:
-        """
-        Reads daily point-in-time `u00` TradingView screener snapshots (`type`, `exchange`,
-        `sector`, `industry`, `close`, `average_volume_30d_calc`, `market_cap_basic`,
-        analyst estimates/earnings calendar, free float, ETF/fund metadata & flows, and
-        classification/domicile fields) across `data/months/*/universe_1d.parquet`.
+        """Read daily point-in-time TradingView ``u00`` screener snapshots across months.
+
+        Parameters
+        ----------
+        idents : str or Sequence[str] or None, optional
+            Optional ticker symbol or sequence of symbols to filter.
+        start : str or None, optional
+            Inclusive ``YYYY-MM-DD`` start date bound.
+        end : str or None, optional
+            Inclusive ``YYYY-MM-DD`` end date bound.
+        asset_type : AssetType, optional
+            Asset-type filter (default ``'all'``).
+        fmt : ReturnFmt, optional
+            Output format: ``'lazy'`` (default), ``'polars'``, or ``'pandas'``.
+        sort : bool or None, optional
+            Whether to sort output rows; defaults to ``False`` for lazy frames.
+        ident : str or Sequence[str] or None, optional
+            Legacy singular alias for ``idents``.
+
+        Returns
+        -------
+        pl.LazyFrame or pl.DataFrame or pd.DataFrame
+            Point-in-time TradingView universe snapshot frame from ``universe_1d.parquet``.
+
+        Notes
+        -----
         Handles schema evolution seamlessly across older 10-column monthly files.
-        Defaults to a Polars `LazyFrame`.
+        [AI written]
         """
         req_idents = DataReader._resolve_ident_alias(ident, idents)
         at_norm = DataReader._normalize_asset_type(asset_type)
@@ -872,9 +1478,31 @@ class DataReader:
         close_lookup: dict[tuple[str, str], float] | None = None,
         use_all_history: bool = False,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Computes (D, N) price adjustment multipliers and (D, N) volume multipliers
-        strictly anchored at as_of_day (default days[-1]) — zero future lookahead!
+        """Compute point-in-time price and volume adjustment multiplier matrices.
+
+        Parameters
+        ----------
+        days : list[str]
+            Ordered list of ``D`` trading dates (``YYYY-MM-DD``).
+        idents : list[str]
+            Ordered list of ``N`` ticker symbols.
+        as_of_day : str or None, optional
+            Anchor date preventing future lookahead; defaults to ``days[-1]``.
+        mode : AdjustMode, optional
+            Adjustment mode: ``'none'``, ``'split'``, or ``'total_return'``.
+        close_lookup : dict[tuple[str, str], float] or None, optional
+            Optional precomputed ``(day, ident) -> close`` lookup for dividend factor calculation.
+        use_all_history : bool, optional
+            If ``True``, read splits/dividends from 20-year ``corporate_actions_all.parquet``.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            Pair of ``(price_multipliers, volume_multipliers)`` arrays shaped ``(D, N)``.
+
+        Notes
+        -----
+        [AI written]
         """
         n_d, n_s = len(days), len(idents)
         price_mult = np.ones((n_d, n_s), dtype=np.float64)
@@ -956,16 +1584,75 @@ class DataReader:
         edgar_period: str,
         use_all_history: bool,
     ) -> dict[str, np.ndarray]:
-        """
-        Populates `(D, N)` arrays for any requested daily-or-coarser variables
-        (`bars_1d`, `schwab_1d`, `tradingview_1d`, `edgar`, `corporate_actions`)
-        not already populated by the caller.
+        """Populate ``(D, N)`` matrices for requested daily-or-coarser overlay variables.
+
+        Parameters
+        ----------
+        var_list : Sequence[str]
+            Full list of requested variable names.
+        already_populated : set[str]
+            Variables already built by the caller and skipped here.
+        unique_days : list[str]
+            Ordered list of ``D`` unique date strings (``YYYY-MM-DD``).
+        target_idents : list[str]
+            Ordered list of ``N`` ticker symbols.
+        d_to_di : dict[str, int]
+            Mapping from date string to row index in ``0..D-1``.
+        sym_to_j : dict[str, int]
+            Mapping from ticker symbol to column index in ``0..N-1``.
+        price_mult_d : np.ndarray
+            ``(D, N)`` price adjustment multiplier matrix.
+        vol_mult_d : np.ndarray
+            ``(D, N)`` volume adjustment multiplier matrix.
+        adj_mode : AdjustMode
+            Active adjustment mode (``'none'``, ``'split'``, or ``'total_return'``).
+        clean : bool
+            If ``True``, apply sanitization/clamping rules to loaded overlays.
+        as_of_day : str or None
+            Point-in-time cutoff date for EDGAR filings.
+        edgar_period : str
+            EDGAR period type (``'Q'`` or ``'FY'``).
+        use_all_history : bool
+            If ``True``, source overlays from ``historic_daily/`` full-history stores.
+
+        Returns
+        -------
+        dict[str, np.ndarray]
+            Mapping of newly populated overlay variable names to ``(D, N)`` matrices.
+
+        Notes
+        -----
+        [AI written]
         """
         n_d, n_s = len(unique_days), len(target_idents)
         daily_arrays: dict[str, np.ndarray] = {}
         day_start, day_end = unique_days[0], unique_days[-1]
 
         def _scatter_daily(df: pl.DataFrame, col_src: str, out_key: str, price_scale: bool = False, vol_scale: bool = False) -> None:
+            """Scatter a long-format daily Polars column into a ``(D, N)`` NumPy matrix.
+
+            Parameters
+            ----------
+            df : pl.DataFrame
+                Source long-format DataFrame containing ``day``, ``ident``, and ``col_src``.
+            col_src : str
+                Column name to extract from ``df``.
+            out_key : str
+                Destination key stored inside ``daily_arrays``.
+            price_scale : bool, optional
+                If ``True``, multiply values by ``price_mult_d`` when scaling.
+            vol_scale : bool, optional
+                If ``True``, multiply values by ``vol_mult_d`` when scaling.
+
+            Returns
+            -------
+            None
+                Writes the populated ``(D, N)`` matrix into ``daily_arrays[out_key]``.
+
+            Notes
+            -----
+            [AI written]
+            """
             if col_src not in df.columns:
                 return
             is_obj = df[col_src].dtype in (pl.Utf8, pl.Boolean, pl.Date)
@@ -1122,9 +1809,47 @@ class DataReader:
         *,
         ident: str | Sequence[str] | None = None,
     ) -> Panel:
-        """
-        Builds a 5m-resolution aligned `(T, N)` `Panel` supporting any variable at 5m or coarser
-        resolution (`quotes_5m`, `fundamentals_1d`, `universe_1d`, `bars_1d`, `edgar`, `corporate_actions`).
+        """Build an aligned intraday ``(T, N)`` ``Panel`` supporting 5m and coarser variables.
+
+        Parameters
+        ----------
+        vars : Panel5mVar or Sequence[Panel5mVar]
+            Variable name or sequence of variable names to include.
+        start : str or None, optional
+            Inclusive ``YYYY-MM-DD`` start date bound.
+        end : str or None, optional
+            Inclusive ``YYYY-MM-DD`` end date bound.
+        idents : Sequence[str] or None, optional
+            Optional list of ticker symbols; includes all available symbols when ``None``.
+        freq : str, optional
+            Intraday bar frequency (default ``'5m'``).
+        rth : bool, optional
+            If ``True``, restrict rows to NYSE regular trading hours.
+        start_time : str or None, optional
+            Optional inclusive ``HH:MM`` ET start time filter.
+        end_time : str or None, optional
+            Optional inclusive ``HH:MM`` ET end time filter.
+        adjust : bool or AdjustMode, optional
+            Corporate-action adjustment mode (default ``True`` / ``'total_return'``).
+        edgar_period : EdgarPeriod, optional
+            EDGAR filing period type (``'Q'`` or ``'FY'``).
+        asset_type : AssetType, optional
+            Asset-type filter (default ``'all'``).
+        as_of_day : str or None, optional
+            Point-in-time anchor date preventing lookahead in adjustments and filings.
+        clean : bool, optional
+            If ``True``, sanitize outliers and apply schema cleaning rules.
+        ident : str or Sequence[str] or None, optional
+            Legacy singular alias for ``idents``.
+
+        Returns
+        -------
+        Panel
+            Aligned intraday ``Panel`` of shape ``(T, N)``.
+
+        Notes
+        -----
+        [AI written]
         """
         DataReader._reject_date_as_arg(vars, 'vars')
         var_list = [vars] if isinstance(vars, str) else list(vars)
@@ -1254,12 +1979,42 @@ class DataReader:
         *,
         ident: str | Sequence[str] | None = None,
     ) -> Panel:
-        """
-        Builds a daily-resolution `(D, N)` `Panel` over the recent Lakehouse (`fundamentals_1d`,
-        `universe_1d`, `bars_1d`, `edgar`, `corporate_actions`). Rejects 5m-only quote variables.
-        When `trading_days_only=True` (default), filters the date axis to NYSE trading days (`XNYS`)
-        and includes `bars_1d` trading days within the queried window even if `fundamentals_1d` /
-        `universe_1d` missed a session.
+        """Build a daily-resolution ``(D, N)`` ``Panel`` over recent Lakehouse stores.
+
+        Parameters
+        ----------
+        vars : Panel1dVar or Sequence[Panel1dVar]
+            Daily-or-coarser variable name(s) to load (rejects 5m-only quote variables).
+        start : str or None, optional
+            Inclusive ``YYYY-MM-DD`` start date bound.
+        end : str or None, optional
+            Inclusive ``YYYY-MM-DD`` end date bound.
+        idents : Sequence[str] or None, optional
+            Optional list of ticker symbols; includes all available symbols when ``None``.
+        adjust : bool or AdjustMode, optional
+            Corporate-action adjustment mode (default ``'total_return'``).
+        edgar_period : EdgarPeriod, optional
+            EDGAR filing period type (``'Q'`` or ``'FY'``).
+        asset_type : AssetType, optional
+            Asset-type filter (default ``'all'``).
+        as_of_day : str or None, optional
+            Point-in-time anchor date preventing future lookahead.
+        clean : bool, optional
+            If ``True``, sanitize outliers and apply cleaning rules.
+        trading_days_only : bool, optional
+            If ``True``, filter the date axis to open NYSE trading days (``XNYS``).
+        ident : str or Sequence[str] or None, optional
+            Legacy singular alias for ``idents``.
+
+        Returns
+        -------
+        Panel
+            Aligned daily ``Panel`` of shape ``(D, N)``.
+
+        Notes
+        -----
+        Includes ``bars_1d`` trading days in the query window even if ``fundamentals_1d`` or ``universe_1d`` missed a session.
+        [AI written]
         """
         DataReader._reject_date_as_arg(vars, 'vars')
         var_list = [vars] if isinstance(vars, str) else list(vars)
@@ -1380,11 +2135,40 @@ class DataReader:
         *,
         ident: str | Sequence[str] | None = None,
     ) -> Panel:
-        """
-        Loads 20-year daily actual-price OHLCV (`data/historic_daily/bars_1d.parquet`) paired seamlessly
-        with 18-year point-in-time SEC EDGAR fundamentals (`edgar_filings_all.parquet`), 20-year
-        corporate actions (`corporate_actions_all.parquet`), and any requested daily overlays.
+        """Build a 20-year daily ``(D, N)`` ``Panel`` paired with point-in-time EDGAR and actions.
+
+        Parameters
+        ----------
+        vars : Panel1dHistoricVar or Sequence[Panel1dHistoricVar], optional
+            Daily-or-coarser variable name(s) to load (default ``('close', 'volume')``).
+        start : str, optional
+            Inclusive ``YYYY-MM-DD`` start date (default ``'2006-01-01'``).
+        end : str or None, optional
+            Inclusive ``YYYY-MM-DD`` end date; defaults to latest available day.
+        idents : Sequence[str] or None, optional
+            Optional list of ticker symbols; includes all available symbols when ``None``.
+        adjust : bool or AdjustMode, optional
+            Corporate-action adjustment mode (default ``'total_return'``).
+        edgar_period : EdgarPeriod, optional
+            EDGAR filing period type (``'Q'`` or ``'FY'``).
+        asset_type : AssetType, optional
+            Asset-type filter (default ``'all'``).
+        as_of_day : str or None, optional
+            Point-in-time anchor date preventing future lookahead.
+        clean : bool, optional
+            If ``True``, sanitize outliers and apply cleaning rules.
+        ident : str or Sequence[str] or None, optional
+            Legacy singular alias for ``idents``.
+
+        Returns
+        -------
+        Panel
+            Aligned historic daily ``Panel`` of shape ``(D, N)``.
+
+        Notes
+        -----
         Rejects 5m-only quote variables.
+        [AI written]
         """
         DataReader._reject_date_as_arg(vars, 'vars')
         var_list = [vars] if isinstance(vars, str) else list(vars)
@@ -1476,9 +2260,26 @@ class DataReader:
         years: int = 20,
         adjust: SplitAdjustMode = 'none',
     ) -> pl.DataFrame:
-        """
-        On-demand helper to pull up to 20+ years of daily OHLCV directly from Schwab
-        for any ad-hoc ticker (even outside u00), optionally un-adjusting splits via Polygon.
+        """Pull multi-year daily OHLCV bars live from Schwab for an arbitrary ticker.
+
+        Parameters
+        ----------
+        symbol : str
+            Ticker symbol to fetch (need not belong to ``u00``).
+        years : int, optional
+            Number of trailing years of daily history to request (default ``20``).
+        adjust : SplitAdjustMode, optional
+            Split-adjustment handling mode (default ``'none'`` for actual as-traded prices).
+
+        Returns
+        -------
+        pl.DataFrame
+            Daily OHLCV DataFrame for ``symbol``.
+
+        Notes
+        -----
+        Optionally un-adjusts Schwab split adjustments using Polygon split history.
+        [AI written]
         """
         from logic.lib_clients import create_client_schwab, fetch_polygon_dividends, fetch_polygon_splits
         c = create_client_schwab()

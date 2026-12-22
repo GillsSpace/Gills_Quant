@@ -19,6 +19,17 @@ from logic.UniverseManager import UniverseManager
 class TestUniverseManager(unittest.TestCase):
 
     def setUp(self):
+        """Configure isolated temporary universe/log directories and mock status updates.
+
+        Returns
+        -------
+        None
+            Overrides ``UniverseManager`` class paths and starts the ``update_status`` patcher.
+
+        Notes
+        -----
+        [AI written]
+        """
         # Create a temporary isolated directory for universes and logs
         self.test_dir = Path(tempfile.mkdtemp())
         self.universe_dir = self.test_dir / "universes"
@@ -47,6 +58,17 @@ class TestUniverseManager(unittest.TestCase):
         self.mock_update_status = self.update_status_patcher.start()
 
     def tearDown(self):
+        """Stop patches, restore ``UniverseManager`` paths, and remove temp files.
+
+        Returns
+        -------
+        None
+            Restores class attributes and deletes ``self.test_dir``.
+
+        Notes
+        -----
+        [AI written]
+        """
         self.update_status_patcher.stop()
 
         # Restore class attributes
@@ -62,19 +84,49 @@ class TestUniverseManager(unittest.TestCase):
     # 1. Input Validation & Exception Handling Tests
     # -------------------------------------------------------------------------
     def test_gen_csv_invalid_code_raises_value_error(self):
-        """gen_csv raises ValueError when invalid universe_code is provided."""
+        """Verify ``gen_csv`` raises ``ValueError`` for an unknown universe code.
+
+        Returns
+        -------
+        None
+            Asserts expected error message when calling ``gen_csv`` with an invalid code.
+
+        Notes
+        -----
+        [AI written]
+        """
         with self.assertRaises(ValueError) as ctx:
             UniverseManager.gen_csv("invalid_code_999")
         self.assertIn("not found in universe dictionary", str(ctx.exception))
 
     def test_return_universe_list_file_not_found(self):
-        """return_universe_list raises FileNotFoundError when CSV does not exist."""
+        """Verify ``return_universe_list`` raises ``FileNotFoundError`` when the CSV is missing.
+
+        Returns
+        -------
+        None
+            Asserts ``FileNotFoundError`` is raised for a nonexistent universe CSV.
+
+        Notes
+        -----
+        [AI written]
+        """
         with self.assertRaises(FileNotFoundError) as ctx:
             UniverseManager.return_universe_list("nonexistent_universe")
         self.assertIn("not found", str(ctx.exception))
 
     def test_return_universe_quotes_raw_empty_or_whitespace_code(self):
-        """return_universe_quotes_raw returns (None, errors) for empty/whitespace universe_code."""
+        """Verify ``return_universe_quotes_raw`` rejects empty or whitespace-only universe codes.
+
+        Returns
+        -------
+        None
+            Asserts ``(None, errors)`` is returned for blank universe identifiers.
+
+        Notes
+        -----
+        [AI written]
+        """
         df, errors = UniverseManager.return_universe_quotes_raw("")
         self.assertIsNone(df)
         self.assertIn("Universe code must be a non-empty string.", errors)
@@ -87,7 +139,17 @@ class TestUniverseManager(unittest.TestCase):
     # 2. Universe List Retrieval Tests (return_universe_list)
     # -------------------------------------------------------------------------
     def test_return_universe_list_success(self):
-        """return_universe_list successfully reads ticker names from CSV."""
+        """Verify ``return_universe_list`` reads ticker symbols from a valid CSV file.
+
+        Returns
+        -------
+        None
+            Asserts the returned symbol list matches the CSV contents.
+
+        Notes
+        -----
+        [AI written]
+        """
         csv_file = self.universe_dir / "u_test.csv"
         df_sample = pd.DataFrame({"name": ["AAPL", "MSFT", "GOOGL"]})
         df_sample.to_csv(csv_file, index=False)
@@ -96,7 +158,17 @@ class TestUniverseManager(unittest.TestCase):
         self.assertEqual(tickers, ["AAPL", "MSFT", "GOOGL"])
 
     def test_return_universe_list_empty_csv(self):
-        """return_universe_list returns [] when CSV has headers but no rows."""
+        """Verify ``return_universe_list`` returns an empty list for a header-only CSV.
+
+        Returns
+        -------
+        None
+            Asserts ``[]`` is returned when the CSV contains no rows.
+
+        Notes
+        -----
+        [AI written]
+        """
         csv_file = self.universe_dir / "u_test.csv"
         pd.DataFrame(columns=["name"]).to_csv(csv_file, index=False)
 
@@ -108,7 +180,22 @@ class TestUniverseManager(unittest.TestCase):
     # -------------------------------------------------------------------------
     @patch("logic.UniverseManager.Query")
     def test_gen_csv_success_and_ticker_formatting(self, mock_query_cls):
-        """gen_csv creates short & long CSVs, renames tickers, sorts, and logs."""
+        """Verify ``gen_csv`` writes normalized, sorted CSVs and logs generation.
+
+        Parameters
+        ----------
+        mock_query_cls : MagicMock
+            Patched TradingView ``Query`` class.
+
+        Returns
+        -------
+        None
+            Asserts generated CSV contents, ticker normalization, and change log entry.
+
+        Notes
+        -----
+        [AI written]
+        """
         # Setup mock scanner data
         raw_data = [
             0,
@@ -152,7 +239,22 @@ class TestUniverseManager(unittest.TestCase):
 
     @patch("logic.UniverseManager.Query")
     def test_ticker_transformation_idempotency(self, mock_query_cls):
-        """gen_csv ticker transformation does not corrupt already formatted /PR tickers."""
+        """Verify ``gen_csv`` leaves already-expanded ``/PR`` preferred tickers unchanged.
+
+        Parameters
+        ----------
+        mock_query_cls : MagicMock
+            Patched TradingView ``Query`` class.
+
+        Returns
+        -------
+        None
+            Asserts ``BRK/PRA`` is not double-prefixed.
+
+        Notes
+        -----
+        [AI written]
+        """
         raw_data = [
             0,
             pd.DataFrame({
@@ -181,7 +283,22 @@ class TestUniverseManager(unittest.TestCase):
     # -------------------------------------------------------------------------
     @patch("logic.UniverseManager.Query")
     def test_regen_csv_from_scratch(self, mock_query_cls):
-        """regen_csv works properly when no existing CSV file exists."""
+        """Verify ``regen_csv`` builds a fresh universe CSV when no prior file exists.
+
+        Parameters
+        ----------
+        mock_query_cls : MagicMock
+            Patched TradingView ``Query`` class.
+
+        Returns
+        -------
+        None
+            Asserts the generated CSV contains sorted mock tickers.
+
+        Notes
+        -----
+        [AI written]
+        """
         in_data = [
             0,
             pd.DataFrame({
@@ -210,7 +327,22 @@ class TestUniverseManager(unittest.TestCase):
 
     @patch("logic.UniverseManager.Query")
     def test_regen_csv_with_existing_and_out_criteria(self, mock_query_cls):
-        """regen_csv retains existing stocks matching out criteria and adds new stocks."""
+        """Verify ``regen_csv`` applies hysteresis retention and logs additions and removals.
+
+        Parameters
+        ----------
+        mock_query_cls : MagicMock
+            Patched TradingView ``Query`` class.
+
+        Returns
+        -------
+        None
+            Asserts retained/added/removed symbols and change log entries.
+
+        Notes
+        -----
+        [AI written]
+        """
         # Create existing long CSV
         long_csv = self.universe_dir / "u_test_long.csv"
         existing_df = pd.DataFrame({
@@ -266,7 +398,22 @@ class TestUniverseManager(unittest.TestCase):
 
     @patch("logic.UniverseManager.Query")
     def test_regen_csv_existing_csv_without_ticker_column(self, mock_query_cls):
-        """regen_csv does not crash when existing _long.csv lacks a 'ticker' column (Fix A)."""
+        """Verify ``regen_csv`` succeeds when an existing ``_long.csv`` omits the ``ticker`` column.
+
+        Parameters
+        ----------
+        mock_query_cls : MagicMock
+            Patched TradingView ``Query`` class.
+
+        Returns
+        -------
+        None
+            Asserts regeneration completes without raising ``KeyError``.
+
+        Notes
+        -----
+        [AI written]
+        """
         long_csv = self.universe_dir / "u_test_long.csv"
         existing_df = pd.DataFrame({
             "name": ["AAPL"],
@@ -292,7 +439,22 @@ class TestUniverseManager(unittest.TestCase):
 
     @patch("logic.UniverseManager.Query")
     def test_regen_csv_empty_results(self, mock_query_cls):
-        """regen_csv handles empty results from scanner queries cleanly (Fix C schema check)."""
+        """Verify ``regen_csv`` writes schema-valid empty CSVs when scanner queries return no rows.
+
+        Parameters
+        ----------
+        mock_query_cls : MagicMock
+            Patched TradingView ``Query`` class.
+
+        Returns
+        -------
+        None
+            Asserts empty CSVs are written with ``UniverseManager.long_file_vars`` columns.
+
+        Notes
+        -----
+        [AI written]
+        """
         query_inst = MagicMock()
         query_inst.select.return_value = query_inst
         query_inst.where.return_value = query_inst
@@ -315,7 +477,17 @@ class TestUniverseManager(unittest.TestCase):
     # 5. Raw Quotes Retrieval Tests (return_universe_quotes_raw)
     # -------------------------------------------------------------------------
     def test_return_universe_quotes_raw_empty_universe(self):
-        """return_universe_quotes_raw returns (None, errors) when universe file is empty."""
+        """Verify ``return_universe_quotes_raw`` returns ``(None, errors)`` for an empty CSV.
+
+        Returns
+        -------
+        None
+            Asserts no DataFrame is returned and an empty-universe message is recorded.
+
+        Notes
+        -----
+        [AI written]
+        """
         csv_file = self.universe_dir / "u_test.csv"
         pd.DataFrame(columns=["name"]).to_csv(csv_file, index=False)
 
@@ -325,7 +497,22 @@ class TestUniverseManager(unittest.TestCase):
 
     @patch("logic.UniverseManager.create_client_schwab")
     def test_return_universe_quotes_raw_success(self, mock_create_client):
-        """return_universe_quotes_raw fetches quotes in batches and returns DataFrame."""
+        """Verify ``return_universe_quotes_raw`` fetches batched quotes and returns a Polars DataFrame.
+
+        Parameters
+        ----------
+        mock_create_client : MagicMock
+            Patched ``create_client_schwab`` factory.
+
+        Returns
+        -------
+        None
+            Asserts returned DataFrame contains all mocked symbols with no errors.
+
+        Notes
+        -----
+        [AI written]
+        """
         # Setup universe CSV
         csv_file = self.universe_dir / "u_test.csv"
         pd.DataFrame({"name": ["AAPL", "MSFT"]}).to_csv(csv_file, index=False)
@@ -350,7 +537,22 @@ class TestUniverseManager(unittest.TestCase):
 
     @patch("logic.UniverseManager.create_client_schwab")
     def test_return_universe_quotes_raw_batch_failure(self, mock_create_client):
-        """return_universe_quotes_raw captures batch exceptions and reports errors."""
+        """Verify ``return_universe_quotes_raw`` captures batch exceptions into the error list.
+
+        Parameters
+        ----------
+        mock_create_client : MagicMock
+            Patched ``create_client_schwab`` factory.
+
+        Returns
+        -------
+        None
+            Asserts ``None`` DataFrame and descriptive error messages on batch failure.
+
+        Notes
+        -----
+        [AI written]
+        """
         csv_file = self.universe_dir / "u_test.csv"
         pd.DataFrame({"name": ["AAPL"]}).to_csv(csv_file, index=False)
 
@@ -367,7 +569,24 @@ class TestUniverseManager(unittest.TestCase):
     @patch("logic.UniverseManager.pd.json_normalize", side_effect=AssertionError("Should not use pd.json_normalize"))
     @patch("logic.UniverseManager.create_client_schwab")
     def test_return_universe_quotes_raw_flattens_nested_without_pandas(self, mock_create_client, _mock_norm):
-        """return_universe_quotes_raw flattens nested quote dicts directly into Polars and tracks invalidSymbols."""
+        """Verify nested quote flattening runs without ``pd.json_normalize`` and tracks invalid symbols.
+
+        Parameters
+        ----------
+        mock_create_client : MagicMock
+            Patched ``create_client_schwab`` factory.
+        _mock_norm : MagicMock
+            Guard patch ensuring ``pd.json_normalize`` is never called.
+
+        Returns
+        -------
+        None
+            Asserts dotted Polars columns and ``invalid_symbols`` error row.
+
+        Notes
+        -----
+        [AI written]
+        """
         csv_file = self.universe_dir / "u_test.csv"
         pd.DataFrame({"name": ["AAPL", "BADSYM"]}).to_csv(csv_file, index=False)
 
@@ -404,7 +623,17 @@ class TestUniverseManager(unittest.TestCase):
     # 6. Series R Preferreds, Test Symbol Filters & Stale Invalid Pruning
     # -------------------------------------------------------------------------
     def test_clean_symbol_series_r_and_external_mode(self):
-        """Series R preferreds from TV map /PR -> /PRR while external mode stays idempotent."""
+        """Verify Series R preferred normalization under ``from_tv=True`` and idempotency otherwise.
+
+        Returns
+        -------
+        None
+            Asserts expected symbol conversions across preferred, class, and external inputs.
+
+        Notes
+        -----
+        [AI written]
+        """
         self.assertEqual(UniverseManager._clean_symbol("C/PR", from_tv=True), "C/PRR")
         self.assertEqual(UniverseManager._clean_symbol("PSA/PR", from_tv=True), "PSA/PRR")
         self.assertEqual(UniverseManager._clean_symbol("TFIN/P", from_tv=True), "TFIN/PR")
@@ -415,7 +644,22 @@ class TestUniverseManager(unittest.TestCase):
 
     @patch("logic.UniverseManager.Query")
     def test_excluded_test_symbols_and_real_tickers(self, mock_query_cls):
-        """gen_csv excludes exchange test tickers while keeping real DTST and NTST."""
+        """Verify exchange test symbols are excluded while real lookalike tickers remain.
+
+        Parameters
+        ----------
+        mock_query_cls : MagicMock
+            Patched TradingView ``Query`` class.
+
+        Returns
+        -------
+        None
+            Asserts test tickers are dropped and ``C/PRR``, ``DTST``, and ``NTST`` survive.
+
+        Notes
+        -----
+        [AI written]
+        """
         raw_data = [
             0,
             pd.DataFrame({
@@ -442,7 +686,24 @@ class TestUniverseManager(unittest.TestCase):
     @patch("logic.UniverseManager.now_et")
     @patch("logic.UniverseManager.Query")
     def test_regen_csv_prunes_stale_invalid_symbols_without_flapping(self, mock_query_cls, mock_now_et):
-        """regen_csv prunes >=3d stale invalid symbols without flapping and clears after TV drops or cooldown."""
+        """Verify stale invalid symbol pruning persists without flapping and clears after cooldown or drop.
+
+        Parameters
+        ----------
+        mock_query_cls : MagicMock
+            Patched TradingView ``Query`` class.
+        mock_now_et : MagicMock
+            Patched ``now_et`` clock function.
+
+        Returns
+        -------
+        None
+            Asserts suppression lifecycle across initial prune, next day, cooldown expiry, and drop.
+
+        Notes
+        -----
+        [AI written]
+        """
         base_dt = datetime(2026, 12, 8, 23, 30, 0)
         mock_now_et.return_value = base_dt
 

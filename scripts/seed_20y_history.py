@@ -53,9 +53,17 @@ from logic.lib_edgar import (
 
 
 def yield_for_5m_cron_window() -> None:
-    """
-    Pauses execution when within [-12s, +16s] of any 5-minute wall-clock mark (:00, :05, :10, ...)
-    so `gill_01_master.py` has 100% exclusive Schwab API bandwidth during its ~4.5s quote pull.
+    """Pause execution near 5-minute cron boundaries to avoid API contention.
+
+    Returns
+    -------
+    None
+        Sleeps until 16 seconds past the 5-minute mark when inside ``[-12s, +16s]``.
+
+    Notes
+    -----
+    Gives ``gill_01_master.py`` exclusive Schwab API bandwidth during live quote pulls.
+    [AI written]
     """
     now = datetime.now()
     sec_in_5m = (now.minute % 5) * 60 + now.second + now.microsecond / 1_000_000.0
@@ -67,6 +75,22 @@ def yield_for_5m_cron_window() -> None:
 
 
 def seed_20y_corporate_actions(paths: dict[str, Path]) -> pl.DataFrame:
+    """Fetch and persist 20-year US splits and cash dividends from Polygon/Massive.
+
+    Parameters
+    ----------
+    paths : dict[str, Path]
+        Lakehouse directory mapping returned by ``lib_parquet.get_paths``.
+
+    Returns
+    -------
+    pl.DataFrame
+        Consolidated 20-year corporate-actions DataFrame saved to ``corporate_actions_all.parquet``.
+
+    Notes
+    -----
+    [AI written]
+    """
     ca_all_path = paths['historic_daily'] / 'corporate_actions_all.parquet'
     done_flag = paths['historic_daily'] / '.ca_20y_seeded'
     if ca_all_path.exists() and done_flag.exists():
@@ -179,6 +203,22 @@ def seed_20y_corporate_actions(paths: dict[str, Path]) -> pl.DataFrame:
 
 
 def seed_18y_edgar_filings(paths: dict[str, Path]) -> None:
+    """Checkpoint-seed 18-year point-in-time SEC EDGAR filings for all ``u00`` stocks.
+
+    Parameters
+    ----------
+    paths : dict[str, Path]
+        Lakehouse directory mapping returned by ``lib_parquet.get_paths``.
+
+    Returns
+    -------
+    None
+        Writes batch checkpoints, consolidates ``edgar_filings_all.parquet``, and syncs monthly archives.
+
+    Notes
+    -----
+    [AI written]
+    """
     ckpt_dir = paths['historic_daily'] / '_edgar_checkpoints'
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     done_manifest = ckpt_dir / 'completed_symbols.json'
@@ -246,6 +286,26 @@ def seed_18y_edgar_filings(paths: dict[str, Path]) -> None:
 
 
 def seed_20y_daily_bars(paths: dict[str, Path], ca_df: pl.DataFrame, years: int = 20) -> None:
+    """Checkpoint-seed unadjusted multi-year daily OHLCV bars from Schwab for ``u00`` symbols.
+
+    Parameters
+    ----------
+    paths : dict[str, Path]
+        Lakehouse directory mapping returned by ``lib_parquet.get_paths``.
+    ca_df : pl.DataFrame
+        Historical corporate actions used to un-adjust Schwab split and special-dividend adjustments.
+    years : int, optional
+        Number of trailing years of daily candles to fetch (default ``20``).
+
+    Returns
+    -------
+    None
+        Writes batch checkpoints, updates ``bars_1d.parquet``, and writes ``SHA256SUMS``.
+
+    Notes
+    -----
+    [AI written]
+    """
     ckpt_dir = paths['historic_daily'] / '_bars_checkpoints'
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     done_manifest = ckpt_dir / 'completed_symbols.json'
@@ -351,6 +411,24 @@ def seed_20y_daily_bars(paths: dict[str, Path], ca_df: pl.DataFrame, years: int 
 
 
 def _consolidate_bars_checkpoints(paths: dict[str, Path], ckpt_dir: Path) -> None:
+    """Merge daily-bar checkpoint batches with live EOD rows into ``bars_1d.parquet``.
+
+    Parameters
+    ----------
+    paths : dict[str, Path]
+        Lakehouse directory mapping returned by ``lib_parquet.get_paths``.
+    ckpt_dir : Path
+        Directory holding ``batch_*.parquet`` checkpoint files.
+
+    Returns
+    -------
+    None
+        Atomically updates ``historic_daily/bars_1d.parquet`` via ``safe_write_bars_1d``.
+
+    Notes
+    -----
+    [AI written]
+    """
     b_files = sorted(ckpt_dir.glob('batch_*.parquet'))
     if not b_files:
         return
@@ -368,6 +446,17 @@ def _consolidate_bars_checkpoints(paths: dict[str, Path], ckpt_dir: Path) -> Non
 
 
 def main():
+    """Parse CLI flags and run the resumable 20-year history seeding pipeline.
+
+    Returns
+    -------
+    None
+        Seeds corporate actions, optional EDGAR filings, optional daily bars, and ``SHA256SUMS``.
+
+    Notes
+    -----
+    [AI written]
+    """
     parser = argparse.ArgumentParser(description='Seed 20-year daily history & 18-year SEC EDGAR store safely.')
     parser.add_argument('--years', type=int, default=20)
     parser.add_argument('--skip-edgar', action='store_true')

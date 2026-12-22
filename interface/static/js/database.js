@@ -1,5 +1,13 @@
 let chartRendered = false;
 
+/**
+ * Switch the active Database Explorer tab and lazily render Plotly charts on first view.
+ *
+ * @param {string} tabId - Tab suffix identifier matching ``content-<tabId>`` and ``tab-<tabId>``.
+ * @returns {void}
+ *
+ * [AI written]
+ */
 function switchTab(tabId) {
     document.querySelectorAll('.tab-content').forEach(el => el.style.display = 'none');
     document.querySelectorAll('.db-tab-btn').forEach(el => el.classList.remove('active-tab'));
@@ -12,6 +20,13 @@ function switchTab(tabId) {
     }
 }
 
+/**
+ * Render the daily ticker-count and null/NaN-density Plotly charts from embedded JSON data.
+ *
+ * @returns {void}
+ *
+ * [AI written]
+ */
 function renderPlotlyChart() {
     const chartDiv = document.getElementById('plotly-chart');
     const changesChartDiv = document.getElementById('plotly-changes-chart');
@@ -192,6 +207,13 @@ function renderPlotlyChart() {
     chartRendered = true;
 }
 
+/**
+ * Filter displayed ticker tags in the Database Explorer by case-insensitive substring match.
+ *
+ * @returns {void}
+ *
+ * [AI written]
+ */
 function filterTickers() {
     const query = document.getElementById('ticker-search').value.toUpperCase().trim();
     const tags = document.querySelectorAll('.quant-ticker-tag');
@@ -220,6 +242,14 @@ const MODAL_LOADING_HTML = `
     <div style="color: var(--sub-color); font-family: var(--font-disp); font-size: 0.9rem;">Retrieving dataset metrics...</div>
 `;
 
+/**
+ * Open the ticker detail modal and trigger loading the default ``1Y`` horizon.
+ *
+ * @param {string} symbol - Ticker symbol to inspect in the modal.
+ * @returns {void}
+ *
+ * [AI written]
+ */
 function openTickerModal(symbol) {
     const modal = document.getElementById('ticker-modal');
     const loading = document.getElementById('modal-loading');
@@ -238,6 +268,15 @@ function openTickerModal(symbol) {
     loadTickerRange('1Y', true);
 }
 
+/**
+ * Fetch ticker metadata and price history for the selected chart range and update the modal.
+ *
+ * @param {string} range - Time-horizon code (e.g., ``'1D'``, ``'5D'``, ``'1M'``, ``'1Y'``, ``'ALL'``).
+ * @param {boolean} [isInitial=false] - Whether this is the initial modal load.
+ * @returns {void}
+ *
+ * [AI written]
+ */
 function loadTickerRange(range, isInitial = false) {
     if (!currentModalSymbol) return;
     const targetSymbol = currentModalSymbol;
@@ -300,6 +339,17 @@ function loadTickerRange(range, isInitial = false) {
         });
 }
 
+/**
+ * Render the ticker price history line chart inside the detail modal using Plotly.
+ *
+ * @param {string[]} dates - Ordered date or timestamp strings for the x-axis.
+ * @param {number[]} prices - Price series values aligned with ``dates``.
+ * @param {string} symbol - Ticker symbol used as the trace label.
+ * @param {string} dataSource - Source descriptor controlling intraday vs. daily axis formatting.
+ * @returns {void}
+ *
+ * [AI written]
+ */
 function renderDetailChart(dates, prices, symbol, dataSource) {
     const chartEl = document.getElementById('ticker-history-chart');
     if (typeof Plotly !== 'undefined' && Plotly.purge && chartEl) {
@@ -352,6 +402,15 @@ function renderDetailChart(dates, prices, symbol, dataSource) {
     Plotly.newPlot('ticker-history-chart', [trace], layout, config);
 }
 
+/**
+ * Close the ticker detail modal when forced or when clicking the modal backdrop.
+ *
+ * @param {Event} event - Click event originating from the modal container or button.
+ * @param {boolean} [force=false] - Force closing regardless of click target.
+ * @returns {void}
+ *
+ * [AI written]
+ */
 function closeTickerModal(event, force = false) {
     if (force || event.target.id === 'ticker-modal') {
         document.getElementById('ticker-modal').classList.remove('active');

@@ -17,6 +17,17 @@ from logic import lib_schemas as ls
 class TestLibSchemas(unittest.TestCase):
 
     def test_leaf_module_has_no_internal_imports(self):
+        """Verify ``logic/lib_schemas.py`` remains a pure leaf module with no internal imports.
+
+        Returns
+        -------
+        None
+            Asserts zero imports from internal repository packages.
+
+        Notes
+        -----
+        [AI written]
+        """
         schema_path = root_path / 'logic' / 'lib_schemas.py'
         tree = ast.parse(schema_path.read_text(encoding='utf-8'))
         internal_prefixes = ('logic', 'interface', 'strategies', 'scripts')
@@ -33,6 +44,17 @@ class TestLibSchemas(unittest.TestCase):
         self.assertEqual(found_internal, [], f'Unexpected internal imports in lib_schemas.py: {found_internal}')
 
     def test_literal_and_schema_parity(self):
+        """Verify every ``Literal`` type alias in ``lib_schemas.py`` matches its Parquet schema keys.
+
+        Returns
+        -------
+        None
+            Asserts exact set/list parity across quote, fundamental, bar, corporate, TV, and EDGAR schemas.
+
+        Notes
+        -----
+        [AI written]
+        """
         self.assertEqual(
             set(get_args(ls.QuoteVar)),
             set(ls.QUOTES_5M_SCHEMA) - {'day', 'time', 'ts', 'ident'},
@@ -69,6 +91,17 @@ class TestLibSchemas(unittest.TestCase):
         )
 
     def test_backward_compatible_reexports(self):
+        """Verify domain modules re-export canonical schema constants and type aliases identically.
+
+        Returns
+        -------
+        None
+            Asserts object identity across ``lib_parquet``, ``lib_edgar``, ``DataReader``, and ``UniverseManager``.
+
+        Notes
+        -----
+        [AI written]
+        """
         for name in (
             'QUOTES_5M_SCHEMA', 'FUNDAMENTALS_1D_SCHEMA', 'CORPORATE_ACTIONS_SCHEMA',
             'BARS_1D_SCHEMA', 'QuoteVar', 'FundamentalVar', 'CorporateVar', 'Bar1dVar',

@@ -7,6 +7,17 @@ from logic.lib_dynamic_filters import DynamicFilter as DF, F, UniverseMask
 
 class TestDynamicFilters(unittest.TestCase):
     def test_compile_daily_rules_transforms_lag_and_top_n(self):
+        """Verify daily filter compilation with rolling transforms, 1-day lag, and top-N ranking.
+
+        Returns
+        -------
+        None
+            Asserts expected active symbol slices across days.
+
+        Notes
+        -----
+        [AI written]
+        """
         days = np.array(["2026-08-10", "2026-08-11", "2026-08-12", "2026-08-13"])
         idents = ["AAPL", "MSFT", "PENNY"]
         close = np.array([
@@ -39,6 +50,17 @@ class TestDynamicFilters(unittest.TestCase):
         self.assertEqual(mask.get_active_symbols(2), ["MSFT"])
 
     def test_compile_intraday_spread_rule_with_lag(self):
+        """Verify intraday bid-ask spread filtering across single-bar and multi-bar lags.
+
+        Returns
+        -------
+        None
+            Asserts expected active symbols for ``5m`` and ``10m`` lag settings.
+
+        Notes
+        -----
+        [AI written]
+        """
         ts = np.array(["2026-08-14T09:30", "2026-08-14T09:35", "2026-08-14T09:40"])
         days = np.array(["2026-08-14", "2026-08-14", "2026-08-14"])
         times = np.array(["09:30", "09:35", "09:40"])
@@ -62,6 +84,17 @@ class TestDynamicFilters(unittest.TestCase):
         self.assertEqual(mask_10m.get_active_symbols(2), ["AAPL"])
 
     def test_fieldexpr_vs_fieldexpr_division_and_custom_callable(self):
+        """Verify field-to-field comparisons, division expressions, and custom filter callables.
+
+        Returns
+        -------
+        None
+            Asserts active symbol selection matches compound rule evaluation.
+
+        Notes
+        -----
+        [AI written]
+        """
         days = np.array(["2026-08-10", "2026-08-11", "2026-08-12"])
         idents = ["AAPL", "MSFT"]
         close = np.array([[100.0, 200.0], [110.0, 190.0], [120.0, 180.0]])

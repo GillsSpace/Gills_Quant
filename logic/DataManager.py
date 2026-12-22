@@ -195,6 +195,17 @@ class DataManager:
 
     @staticmethod
     def ensure_dirs():
+        """Create required lakehouse and logging directories if they do not exist.
+
+        Returns
+        -------
+        None
+            Ensures log, staging, months, historic_daily, and reference directories exist on disk.
+
+        Notes
+        -----
+        [AI written]
+        """
         p = ps.get_paths(DataManager.data_path)
         for path in (
             DataManager.log_path,
@@ -204,6 +215,22 @@ class DataManager:
 
     @staticmethod
     def _log_error_symbols(error_symbols):
+        """Append failed quote symbols to the monthly symbol error log with daily deduplication.
+
+        Parameters
+        ----------
+        error_symbols : Iterable[str]
+            Collection of ticker symbols that failed quote retrieval.
+
+        Returns
+        -------
+        None
+            Appends a timestamped entry to ``symbol_errors__MM_YYYY.log`` when not duplicated.
+
+        Notes
+        -----
+        [AI re-factored]
+        """
         if not error_symbols:
             return
         syms = sorted({str(s) for s in error_symbols if s})
@@ -233,6 +260,24 @@ class DataManager:
 
     @staticmethod
     def _log_error_categories(missed_categories, category_type: str):
+        """Append unrecognized categorical field values to the monthly category error log.
+
+        Parameters
+        ----------
+        missed_categories : Iterable
+            Unknown categorical values encountered during ingestion.
+        category_type : str
+            Name of the categorical column or field group where values were missed.
+
+        Returns
+        -------
+        None
+            Appends a timestamped entry to ``category_errors__MM_YYYY.log``.
+
+        Notes
+        -----
+        [AI re-factored]
+        """
         if not missed_categories:
             return
         now_dt = now_et()
@@ -244,7 +289,22 @@ class DataManager:
 
     @staticmethod
     def create_new_db(initial_day):
-        """Initializes a fresh Parquet Lakehouse structure starting from initial_day."""
+        """Initialize a fresh Parquet Lakehouse directory layout starting from a given day.
+
+        Parameters
+        ----------
+        initial_day : str
+            Initial ``YYYY-MM-DD`` date used to seed the first ``months/YYYY-MM`` directory.
+
+        Returns
+        -------
+        None
+            Regenerates the master universe CSV and creates lakehouse subdirectories.
+
+        Notes
+        -----
+        [AI re-factored]
+        """
         UM.gen_csv(DataManager.master_universe)
         p = ps.get_paths(DataManager.data_path)
         for key in ('staging', 'months', 'historic_daily', 'reference'):
@@ -253,11 +313,24 @@ class DataManager:
 
     @staticmethod
     def save_qVar_data(day, time):
-        """
-        Pulls Schwab Level-1 quotes (skipping static fundamental payload via fields filter)
-        and atomically writes a 5m Parquet staging tick + staging/latest.parquet in ~3ms.
-        Also appends today's EOD daily OHLCV bar to bars_1d.parquet 15m/20m after NYSE close
-        (16:15/16:20 ET regular, 13:15/13:20 ET half-days).
+        """Pull Schwab Level-1 quotes and write an atomic 5-minute staging Parquet tick.
+
+        Parameters
+        ----------
+        day : str
+            Trading date in ``YYYY-MM-DD`` format.
+        time : str
+            Slot time label in ``HH:MM`` format (ET).
+
+        Returns
+        -------
+        None
+            Writes staging tick and ``staging/latest.parquet``, and updates EOD ``bars_1d.parquet`` after close.
+
+        Notes
+        -----
+        Skips static fundamental payloads on 5m ticks and appends EOD daily bars at 16:15/16:20 ET (13:15/13:20 ET on half-days).
+        [AI re-factored]
         """
         (raw_quotes_df, error_messages) = UM.return_universe_quotes_raw(
             DataManager.master_universe,
@@ -300,9 +373,21 @@ class DataManager:
 
     @staticmethod
     def save_fVar_data(day):
-        """
-        Pulls daily Schwab fundamentals & reference fields and writes them losslessly
-        to data/months/YYYY-MM/fundamentals_1d.parquet.
+        """Pull daily Schwab fundamentals and write them to ``fundamentals_1d.parquet``.
+
+        Parameters
+        ----------
+        day : str
+            Trading date in ``YYYY-MM-DD`` format.
+
+        Returns
+        -------
+        None
+            Persists daily fundamental and reference snapshots in ``data/months/YYYY-MM/fundamentals_1d.parquet``.
+
+        Notes
+        -----
+        [AI re-factored]
         """
         (raw_fundamentals_df, error_messages) = UM.return_universe_quotes_raw(DataManager.master_universe)
         if raw_fundamentals_df is None or raw_fundamentals_df.is_empty():
@@ -319,7 +404,22 @@ class DataManager:
 
     @staticmethod
     def has_fundamental_data(day):
-        """Checks if daily Schwab fundamental rows exist for day in fundamentals_1d.parquet."""
+        """Check whether daily Schwab fundamental rows exist for a given date.
+
+        Parameters
+        ----------
+        day : str
+            Date string in ``YYYY-MM-DD`` format.
+
+        Returns
+        -------
+        bool
+            ``True`` if ``fundamentals_1d.parquet`` contains at least one row for ``day``.
+
+        Notes
+        -----
+        [AI written]
+        """
         p = ps.get_paths(DataManager.data_path)
         ym = str(day)[:7]
         f_path = p['months'] / ym / 'fundamentals_1d.parquet'
@@ -335,9 +435,25 @@ class DataManager:
 
     @staticmethod
     def compact_month(month, year, overwrite_existing=False):
-        """
-        Compacts daily/staging files for (year, month) into self-contained
-        data/months/YYYY-MM/quotes_5m.parquet, syncs edgar_filings.parquet, and writes SHA256SUMS.
+        """Compact staging and daily 5m files into a self-contained monthly Parquet archive.
+
+        Parameters
+        ----------
+        month : int or str
+            Calendar month number (1–12).
+        year : int or str
+            Four-digit calendar year.
+        overwrite_existing : bool, optional
+            If ``True``, rebuild the monthly archive even if already compacted.
+
+        Returns
+        -------
+        None
+            Writes ``quotes_5m.parquet``, syncs ``edgar_filings.parquet``, and updates ``SHA256SUMS``.
+
+        Notes
+        -----
+        [AI written]
         """
         month_int = int(month)
         year_int = int(year)
@@ -351,7 +467,24 @@ class DataManager:
 
     @staticmethod
     def month_needs_compaction(year: int, month: int) -> bool:
-        """Returns True if YYYY-MM has uncompacted staging/daily 5m files."""
+        """Check whether a calendar month has uncompacted staging or daily 5m files.
+
+        Parameters
+        ----------
+        year : int
+            Four-digit calendar year.
+        month : int
+            Calendar month number (1–12).
+
+        Returns
+        -------
+        bool
+            ``True`` if uncompacted 5-minute files exist for ``YYYY-MM``.
+
+        Notes
+        -----
+        [AI written]
+        """
         p = ps.get_paths(DataManager.data_path)
         ym = f"{int(year):04d}-{int(month):02d}"
         month_dir = p['months'] / ym
@@ -364,9 +497,17 @@ class DataManager:
 
     @staticmethod
     def compact_staging_days():
-        """
-        Compacts any completed staging days into daily Parquet files (<1s).
+        """Compact completed staging tick directories into daily Parquet files.
+
+        Returns
+        -------
+        None
+            Merges completed intraday staging ticks into daily files under ``months/YYYY-MM/``.
+
+        Notes
+        -----
         Monthly Parquet folders are self-contained and require no retention trimming.
+        [AI written]
         """
         p = ps.get_paths(DataManager.data_path)
         now_dt = now_et()
@@ -391,7 +532,17 @@ class DataManager:
 
     @staticmethod
     def get_lakehouse_disk_size_mb() -> float:
-        """Calculates total disk size (MB) of the Parquet Lakehouse (months/ + staging/ + historic_daily/)."""
+        """Calculate the total on-disk size of the Parquet Lakehouse in megabytes.
+
+        Returns
+        -------
+        float
+            Combined size (MB) of ``months/``, ``staging/``, and ``historic_daily/``.
+
+        Notes
+        -----
+        [AI written]
+        """
         p = ps.get_paths(DataManager.data_path)
         total_size = 0
         for root_dir in (p['months'], p['staging'], p['historic_daily']):
@@ -405,6 +556,17 @@ class DataManager:
 
     @staticmethod
     def create_backup():
+        """Copy core lakehouse subdirectories into a sibling ``data_backup`` directory.
+
+        Returns
+        -------
+        None
+            Replaces any existing ``data_backup`` folder with copies of ``months``, ``staging``, ``historic_daily``, and ``reference``.
+
+        Notes
+        -----
+        [AI re-factored]
+        """
         backup_path = Path(DataManager.data_path).parent / 'data_backup'
         if backup_path.exists():
             shutil.rmtree(backup_path)
@@ -416,16 +578,65 @@ class DataManager:
 
     @staticmethod
     def available_days(freq: str = '5m', start: str | None = None, end: str | None = None) -> list[str]:
-        """Returns sorted available date strings (`YYYY-MM-DD`) for `'5m'` or `'1d'` store."""
+        """Return sorted available trading dates in the Lakehouse for a store frequency.
+
+        Parameters
+        ----------
+        freq : str, optional
+            Target store frequency (``'5m'`` or ``'1d'``).
+        start : str or None, optional
+            Optional inclusive ``YYYY-MM-DD`` start bound.
+        end : str or None, optional
+            Optional inclusive ``YYYY-MM-DD`` end bound.
+
+        Returns
+        -------
+        list[str]
+            Sorted list of available ``YYYY-MM-DD`` date strings.
+
+        Notes
+        -----
+        [AI written]
+        """
         return DataReader.available_days(freq=freq, start=start, end=end)
 
     @staticmethod
     def available_idents(start: str | None = None, end: str | None = None, asset_type: str = 'all') -> list[str]:
-        """Returns sorted available ticker symbols filtered by date span and `asset_type`."""
+        """Return sorted ticker symbols available in the Lakehouse over a date range.
+
+        Parameters
+        ----------
+        start : str or None, optional
+            Optional inclusive ``YYYY-MM-DD`` start bound.
+        end : str or None, optional
+            Optional inclusive ``YYYY-MM-DD`` end bound.
+        asset_type : str, optional
+            Asset-type filter forwarded to ``DataReader.available_idents`` (default ``'all'``).
+
+        Returns
+        -------
+        list[str]
+            Sorted list of matching ticker symbols.
+
+        Notes
+        -----
+        [AI written]
+        """
         return DataReader.available_idents(start=start, end=end, asset_type=asset_type)
 
     @staticmethod
     def return_db_stats() -> dict | None:
+        """Compute high-level inventory counts for the Parquet Lakehouse.
+
+        Returns
+        -------
+        dict or None
+            Dictionary with ``num_days``, ``num_idents``, ``num_qVars``, ``num_fVars``, and ``current_universe_size``, or ``None`` if no Parquet data exists.
+
+        Notes
+        -----
+        [AI re-factored]
+        """
         if not DataReader.has_parquet_data():
             return None
         days = DataReader.available_days()
@@ -444,9 +655,22 @@ class DataManager:
 
     @staticmethod
     def save_corporate_actions_for_day(day):
-        """
-        Fetches corporate actions (Polygon/Massive primary + windowed Alpaca + Schwab fallback)
-        indexed strictly by ex_date and writes to months/YYYY-MM/corporate_actions.parquet.
+        """Fetch and persist corporate actions for a single day indexed by ``ex_date``.
+
+        Parameters
+        ----------
+        day : str
+            Target date in ``YYYY-MM-DD`` format.
+
+        Returns
+        -------
+        None
+            Upserts split and dividend records into ``data/months/YYYY-MM/corporate_actions.parquet``.
+
+        Notes
+        -----
+        Uses Polygon/Massive as primary source with windowed Alpaca and Schwab fallbacks.
+        [AI written]
         """
         syms = None
         try:
@@ -462,8 +686,23 @@ class DataManager:
 
     @staticmethod
     def backfill_new_symbols_daily_history(symbols: list[str], years: int = 20):
-        """
-        Backfills 20-year actual-price daily OHLCV into historic_daily/bars_1d.parquet for newly added u00 symbols.
+        """Backfill multi-year unadjusted daily OHLCV bars for newly added universe symbols.
+
+        Parameters
+        ----------
+        symbols : list[str]
+            List of newly added ticker symbols to backfill.
+        years : int, optional
+            Number of trailing years of daily history to request (default ``20``).
+
+        Returns
+        -------
+        int
+            Number of missing symbols successfully backfilled into ``bars_1d.parquet``.
+
+        Notes
+        -----
+        [AI written]
         """
         if not symbols:
             return 0
@@ -550,10 +789,23 @@ class DataManager:
         backfill_5m: bool = False,
         sync_edgar: bool | None = None,
     ):
-        """
-        Detects missed NYSE trading days in the current and previous month (e.g. after server downtime),
-        recovers corporate actions and missed SEC EDGAR filings across the gap, and optionally recovers
-        5-minute intraday bars via Schwab's 6.5-month 5m price_history endpoint.
+        """Detect and backfill missed NYSE trading days, corporate actions, and filings.
+
+        Parameters
+        ----------
+        backfill_5m : bool, optional
+            When ``True``, also recover missing 5-minute intraday bars via Schwab's 6.5-month price history endpoint.
+        sync_edgar : bool or None, optional
+            When ``True``, catch up missed SEC EDGAR filings; ``None`` uses default gap-recovery behavior.
+
+        Returns
+        -------
+        None
+            Updates corporate actions, optional 5m bars, and optional EDGAR records across current and prior months.
+
+        Notes
+        -----
+        [AI written]
         """
         existing_days = set(DataReader.available_days())
         current_date = now_et().date()
@@ -619,7 +871,30 @@ class DataManager:
 
     @staticmethod
     def gen_test_db(num_days: int, num_idents: int, start_date: str, num_full_nan_idents: int, random_day_skips: bool = True):
-        """Generates a synthetic Parquet Lakehouse dataset for unit/integration testing."""
+        """Generate a synthetic Parquet Lakehouse dataset for unit and integration testing.
+
+        Parameters
+        ----------
+        num_days : int
+            Number of synthetic trading days to generate.
+        num_idents : int
+            Total number of synthetic ticker symbols to create.
+        start_date : str
+            Starting ``YYYY-MM-DD`` date for the synthetic series.
+        num_full_nan_idents : int
+            Number of symbols populated entirely with missing/NaN values.
+        random_day_skips : bool, optional
+            If ``True``, randomly omit some dates to simulate gaps.
+
+        Returns
+        -------
+        None
+            Writes synthetic Parquet partitions into ``DataManager.data_path``.
+
+        Notes
+        -----
+        [AI re-factored]
+        """
         from random import sample
         day_list = return_day_str_range(start_date, n=num_days)
         if random_day_skips and len(day_list) > 1:

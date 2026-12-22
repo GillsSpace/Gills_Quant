@@ -23,6 +23,17 @@ from logic.lib_time import (
 class TestLibTime(unittest.TestCase):
 
     def test_round_to_nearest_5m(self):
+        """Verify ``round_to_nearest_5m`` rounds down and up around the 2.5-minute midpoint.
+
+        Returns
+        -------
+        None
+            Asserts expected rounded ``datetime`` outputs.
+
+        Notes
+        -----
+        [AI written]
+        """
         dt1 = datetime(2026, 8, 1, 9, 32, 10)
         self.assertEqual(round_to_nearest_5m(dt1), datetime(2026, 8, 1, 9, 30, 0))
 
@@ -30,6 +41,17 @@ class TestLibTime(unittest.TestCase):
         self.assertEqual(round_to_nearest_5m(dt2), datetime(2026, 8, 1, 9, 35, 0))
 
     def test_return_datetime_shift(self):
+        """Verify ``return_datetime_shift`` handles explicit minute and 5-minute interval offsets.
+
+        Returns
+        -------
+        None
+            Asserts equivalent shifted ``datetime`` results for ``mins`` and ``n``.
+
+        Notes
+        -----
+        [AI written]
+        """
         dt = datetime(2026, 8, 1, 9, 30)
         shifted_mins = return_datetime_shift(dt, mins=15)
         self.assertEqual(shifted_mins, datetime(2026, 8, 1, 9, 45))
@@ -38,6 +60,17 @@ class TestLibTime(unittest.TestCase):
         self.assertEqual(shifted_n, datetime(2026, 8, 1, 9, 45))
 
     def test_return_time_str_range(self):
+        """Verify ``return_time_str_range`` generates inclusive and count-based 5-minute grids.
+
+        Returns
+        -------
+        None
+            Asserts generated ``HH:MM`` lists for ``end`` and ``n`` modes.
+
+        Notes
+        -----
+        [AI written]
+        """
         times = return_time_str_range(start="09:30", end="09:45")
         self.assertEqual(times, ["09:30", "09:35", "09:40", "09:45"])
 
@@ -45,12 +78,33 @@ class TestLibTime(unittest.TestCase):
         self.assertEqual(times_n, ["09:30", "09:35", "09:40"])
 
     def test_return_day_str_range_business_days_count(self):
-        """return_day_str_range returns exact requested n business days when excluding weekends."""
+        """Verify ``return_day_str_range`` returns exactly ``n`` weekdays when excluding weekends.
+
+        Returns
+        -------
+        None
+            Asserts list length and exact weekday date sequence.
+
+        Notes
+        -----
+        [AI written]
+        """
         days = return_day_str_range(start="2026-08-07", n=5, exclude_weekends=True)
         self.assertEqual(len(days), 5)
         self.assertEqual(days, ["2026-08-07", "2026-08-10", "2026-08-11", "2026-08-12", "2026-08-13"])
 
     def test_return_time_str_shift(self):
+        """Verify ``return_time_str_shift`` shifts ``HH:MM`` strings by minutes or 5-minute intervals.
+
+        Returns
+        -------
+        None
+            Asserts shifted string outputs for ``mins`` and ``n``.
+
+        Notes
+        -----
+        [AI written]
+        """
         shifted = return_time_str_shift("09:30", mins=10)
         self.assertEqual(shifted, "09:40")
 
@@ -58,7 +112,17 @@ class TestLibTime(unittest.TestCase):
         self.assertEqual(shifted_n, "09:40")
 
     def test_nyse_holidays_and_early_closes(self):
-        """Verify XNYS holiday detection (Thanksgiving) and 13:00 ET half-day early close (Black Friday)."""
+        """Verify XNYS holiday detection and 13:00 ET early-close session handling.
+
+        Returns
+        -------
+        None
+            Asserts Thanksgiving closed, Black Friday 13:00 close, and regular weekday 16:00 close.
+
+        Notes
+        -----
+        [AI written]
+        """
         # Thanksgiving Thursday 2026-11-26 -> Closed
         self.assertFalse(is_nyse_trading_day("2026-11-26"))
         # Black Friday 2026-11-27 -> Open, early close at 13:00 ET

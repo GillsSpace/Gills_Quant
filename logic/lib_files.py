@@ -54,7 +54,22 @@ _BG_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gills_bg")
 
 @contextmanager
 def _status_lock(root: Path):
-    """Thread + cross-process advisory lock around status.json mutations."""
+    """Acquire a thread and cross-process advisory lock around ``status.json`` mutations.
+
+    Parameters
+    ----------
+    root : Path
+        Project root directory containing ``.status.lock``.
+
+    Yields
+    ------
+    None
+        Control is yielded while holding both the thread lock and exclusive ``flock``.
+
+    Notes
+    -----
+    [AI written]
+    """
     lock_path = root / ".status.lock"
     root.mkdir(parents=True, exist_ok=True)
     with _STATUS_FILE_LOCK:
@@ -67,9 +82,21 @@ def _status_lock(root: Path):
 
 
 def get_config(base_path: str | Path | None = None) -> dict[str, Any]:
-    """
-    Loads secret runtime configuration from `secrets/config.json` merged over safe defaults.
-    Never exposes machine IPs or notification URLs in git-tracked files.
+    """Load runtime configuration from ``secrets/config.json`` merged over defaults.
+
+    Parameters
+    ----------
+    base_path : str or Path or None, optional
+        Project root directory; defaults to the repository root when ``None``.
+
+    Returns
+    -------
+    dict[str, Any]
+        Merged configuration dictionary without exposing secrets in tracked files.
+
+    Notes
+    -----
+    [AI written]
     """
     root = Path(base_path) if base_path is not None else Path(__file__).resolve().parent.parent
     cfg = DEFAULT_CONFIG.copy()
@@ -86,7 +113,22 @@ def get_config(base_path: str | Path | None = None) -> dict[str, Any]:
 
 
 def read_status(base_path: str | Path | None = None) -> dict[str, Any]:
-    """Safely reads status.json and returns a dictionary (empty dict if missing/corrupt)."""
+    """Safely read ``status.json`` into a dictionary.
+
+    Parameters
+    ----------
+    base_path : str or Path or None, optional
+        Project root directory; defaults to the repository root when ``None``.
+
+    Returns
+    -------
+    dict[str, Any]
+        Parsed status dictionary, or an empty dictionary if missing or corrupt.
+
+    Notes
+    -----
+    [AI written]
+    """
     root = Path(base_path) if base_path is not None else Path(__file__).resolve().parent.parent
     status_file = root / "status.json"
     if status_file.exists() and status_file.stat().st_size > 0:
@@ -100,10 +142,24 @@ def read_status(base_path: str | Path | None = None) -> dict[str, Any]:
 
 
 def update_status(updates: dict, base_path: str | Path | None = None):
-    """
-    Atomically updates status.json with the provided dictionary of key-value pairs.
-    Performs nested dictionary merging for keys like 'cron_status', 'u00_asset_breakdown',
-    and 'alert_cooldowns'. Safe across threads and processes.
+    """Atomically merge key-value updates into ``status.json``.
+
+    Parameters
+    ----------
+    updates : dict
+        Mapping of fields to update; nested dictionaries are merged shallowly.
+    base_path : str or Path or None, optional
+        Project root directory; defaults to the repository root when ``None``.
+
+    Returns
+    -------
+    None
+        Writes updated JSON atomically to ``status.json`` and stamps ``last_updated_at``.
+
+    Notes
+    -----
+    Thread-safe and process-safe via ``_status_lock``.
+    [AI written]
     """
     if base_path is None:
         base_path = Path(__file__).resolve().parent.parent
@@ -133,14 +189,48 @@ def update_status(updates: dict, base_path: str | Path | None = None):
 
 
 def update_cron_status(job_key: str, status: str = "Completed", base_path: str | Path | None = None):
-    """Updates the execution status for a specific scheduled job in status.json."""
+    """Update the execution status for a scheduled cron job in ``status.json``.
+
+    Parameters
+    ----------
+    job_key : str
+        Identifier of the scheduled job under ``cron_status``.
+    status : str, optional
+        New status label (default ``'Completed'``).
+    base_path : str or Path or None, optional
+        Project root directory; defaults to the repository root when ``None``.
+
+    Returns
+    -------
+    None
+        Persists the updated job state via ``update_status``.
+
+    Notes
+    -----
+    [AI written]
+    """
     update_status({"cron_status": {job_key: status}}, base_path=base_path)
 
 
 def reset_daily_status(base_path: str | Path | None = None, status_date: str | None = None):
-    """
-    Executes daily at 00:00 ET (or automatically on the first tick of a new calendar date)
-    to reset highlighted cron statuses, stamp `status_date`, and cycle EDGAR filing counters.
+    """Reset daily cron statuses and roll over EDGAR filing counters for a new day.
+
+    Parameters
+    ----------
+    base_path : str or Path or None, optional
+        Project root directory; defaults to the repository root when ``None``.
+    status_date : str or None, optional
+        Override ``YYYY-MM-DD`` date stamp; defaults to the current ET date.
+
+    Returns
+    -------
+    None
+        Rewrites ``status.json`` and clears daily filing symbol list files.
+
+    Notes
+    -----
+    Executes at 00:00 ET or on the first tick of a new calendar date, removing legacy status keys.
+    [AI written]
     """
     if base_path is None:
         base_path = Path(__file__).resolve().parent.parent
@@ -182,9 +272,28 @@ def reset_daily_status(base_path: str | Path | None = None, status_date: str | N
 
 
 def run_bg(job_key: str, fn: Callable, *args, **kwargs) -> bool:
-    """
-    Dispatches `fn(*args, **kwargs)` onto the background worker pool if `job_key` is not already running.
-    Guarantees slow background jobs never block 5-minute quote ingestion.
+    """Dispatch a callable onto the shared background thread pool if not already running.
+
+    Parameters
+    ----------
+    job_key : str
+        Unique key preventing concurrent duplicate execution of the same job.
+    fn : Callable
+        Target function to execute in the background worker pool.
+    *args : Any
+        Positional arguments forwarded to ``fn``.
+    **kwargs : Any
+        Keyword arguments forwarded to ``fn``.
+
+    Returns
+    -------
+    bool
+        ``True`` if submitted, ``False`` if ``job_key`` is already active.
+
+    Notes
+    -----
+    Ensures slow maintenance tasks never block 5-minute quote ingestion.
+    [AI written]
     """
     with _BG_LOCK:
         if job_key in _ACTIVE_BG_JOBS:
@@ -192,6 +301,17 @@ def run_bg(job_key: str, fn: Callable, *args, **kwargs) -> bool:
         _ACTIVE_BG_JOBS.add(job_key)
 
     def _wrapped():
+        """Execute the background callable and release its active-job slot.
+
+        Returns
+        -------
+        None
+            Logs unhandled exceptions and removes ``job_key`` from ``_ACTIVE_BG_JOBS``.
+
+        Notes
+        -----
+        [AI written]
+        """
         try:
             fn(*args, **kwargs)
         except Exception as e:
@@ -208,7 +328,22 @@ def run_bg(job_key: str, fn: Callable, *args, **kwargs) -> bool:
 
 
 def wait_bg_jobs(timeout: float | None = None) -> None:
-    """Waits for any active background jobs to finish (used in one-shot CLI mode before process exit)."""
+    """Wait for all currently submitted background jobs to complete.
+
+    Parameters
+    ----------
+    timeout : float or None, optional
+        Maximum seconds to wait per pending future, or ``None`` to wait indefinitely.
+
+    Returns
+    -------
+    None
+        Blocks until futures complete or raise/time out (exceptions are suppressed).
+
+    Notes
+    -----
+    [AI written]
+    """
     with _BG_LOCK:
         futs = list(_PENDING_FUTURES)
     for fut in futs:
@@ -229,12 +364,38 @@ def run_daily(
     base_path: str | Path | None = None,
     track_status: bool = True,
 ) -> bool:
-    """
-    Runs a daily job once per calendar day as soon as `now_time_str >= after`.
-    When `track_status=True` (highlighted pipeline jobs), status is persisted in
-    `status.json['cron_status'][job_key]` so missed jobs catch up across restarts.
-    When `track_status=False` (custom ad-hoc tasks), runs once per day without
-    cluttering `status.json` or `/logs`.
+    """Run a scheduled callable once per calendar day after a given ET time.
+
+    Parameters
+    ----------
+    job_key : str
+        Unique job identifier used for deduplication and optional ``status.json`` tracking.
+    after : str
+        Earliest ``HH:MM`` ET time at which the job is eligible to run.
+    fn : Callable[[], Any]
+        Zero-argument callable to execute.
+    now_time_str : str or None, optional
+        Override current ``HH:MM`` time string for testing or deterministic ticks.
+    retries : int, optional
+        Maximum execution attempts before marking the job failed (minimum 1).
+    retry_delay_sec : float, optional
+        Delay in seconds between retry attempts.
+    background : bool, optional
+        If ``True``, submit execution to ``run_bg``; otherwise run synchronously.
+    base_path : str or Path or None, optional
+        Project root directory used for status tracking.
+    track_status : bool, optional
+        If ``True``, persist state in ``status.json['cron_status']``; otherwise track in memory.
+
+    Returns
+    -------
+    bool
+        ``True`` if the job was triggered or dispatched, ``False`` if skipped.
+
+    Notes
+    -----
+    Tracked jobs catch up across daemon restarts; untracked jobs run once per day in memory.
+    [AI written]
     """
     cur_dt = now_et()
     t_now = now_time_str or cur_dt.strftime("%H:%M")
@@ -259,6 +420,17 @@ def run_daily(
                 return False
 
     def _exec():
+        """Execute the daily job with configured retries and status updates.
+
+        Returns
+        -------
+        None
+            Updates persisted or in-memory completion/failure state as a side effect.
+
+        Notes
+        -----
+        [AI written]
+        """
         if track_status:
             update_cron_status(job_key, "Running", base_path=base_path)
         attempts = max(1, int(retries))
@@ -293,7 +465,17 @@ def run_daily(
 
 
 def setup_dir_structure():
-    """Sets up the directory structure for this project not found in GitHub."""
+    """Create untracked runtime directories and initialize ``status.json`` if absent.
+
+    Returns
+    -------
+    None
+        Ensures lakehouse, log, secret, universe, and cache directories exist on disk.
+
+    Notes
+    -----
+    [AI re-factored]
+    """
     base_path = Path(__file__).resolve().parent.parent
     dirs = [
         "data/staging",

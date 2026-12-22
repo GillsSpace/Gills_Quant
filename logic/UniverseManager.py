@@ -19,7 +19,24 @@ from logic.lib_time import now_et
 
 
 def _flatten_quote_payload(ident: str, payload: dict) -> dict:
-    """Flattens a nested Schwab quote dict into dotted keys without `pd.json_normalize`."""
+    """Flatten a nested Schwab quote dictionary into dotted keys without pandas.
+
+    Parameters
+    ----------
+    ident : str
+        Ticker symbol identifier assigned to the ``ident`` field.
+    payload : dict
+        Nested Schwab quote payload dictionary for ``ident``.
+
+    Returns
+    -------
+    dict
+        Flat dictionary mapping dotted field names (e.g., ``'quote.mark'``) to values.
+
+    Notes
+    -----
+    [AI written]
+    """
     flat: dict = {'ident': ident}
     stack: list[tuple[str, dict]] = [('', payload)]
     while stack:
@@ -85,13 +102,25 @@ class UniverseManager:
 
     @staticmethod
     def _clean_symbol(s: str, from_tv: bool = False) -> str:
-        """
-        Normalize ticker formatting into Schwab slash notation (`.` -> `/`, `/P*` -> `/PR*`).
+        """Normalize ticker formatting into Schwab slash notation (``.`` -> ``/``, ``/P*`` -> ``/PR*``).
 
-        When ``from_tv=True``, TradingView's single-letter preferred prefix (``/P``) is expanded
-        while preserving Series R preferreds (e.g. ``C/PR`` -> ``C/PRR``) and keeping already
-        expanded ``/PR<letter>`` tickers idempotent. External callers use ``from_tv=False``
-        so an already-Schwab ``TFIN/PR`` is not double-prefixed.
+        Parameters
+        ----------
+        s : str
+            Raw ticker symbol string to normalize.
+        from_tv : bool, optional
+            When ``True``, expand TradingView's single-letter preferred prefix (``/P``)
+            to ``/PR`` while preserving Series R preferreds (e.g., ``C/PR`` -> ``C/PRR``).
+
+        Returns
+        -------
+        str
+            Normalized Schwab-compatible ticker symbol string.
+
+        Notes
+        -----
+        External callers should use ``from_tv=False`` so an already-Schwab ``TFIN/PR`` is not double-prefixed.
+        [AI written]
         """
         if not isinstance(s, str):
             return s
@@ -103,6 +132,22 @@ class UniverseManager:
 
     @staticmethod
     def _clean_ticker_df(df: pl.DataFrame) -> pl.DataFrame:
+        """Normalize ticker symbols in a TradingView DataFrame and exclude invalid symbols.
+
+        Parameters
+        ----------
+        df : pl.DataFrame
+            Raw TradingView scanner DataFrame containing a ``name`` column.
+
+        Returns
+        -------
+        pl.DataFrame
+            Filtered DataFrame with Schwab-normalized ticker names.
+
+        Notes
+        -----
+        [AI written]
+        """
         if not df.is_empty() and 'name' in df.columns:
             df = df.with_columns(
                 pl.col('name').map_elements(
@@ -118,9 +163,21 @@ class UniverseManager:
 
     @staticmethod
     def _run_scanner_query(conditions: list) -> pd.DataFrame:
-        """
-        Executes a TradingView scanner query. If total matching symbols exceed the 10,000-row
-        API limit, automatically shards across default_exchanges so zero symbols are truncated.
+        """Execute a TradingView scanner query, sharding by exchange if results exceed 10,000 rows.
+
+        Parameters
+        ----------
+        conditions : list
+            TradingView screener filter condition expressions.
+
+        Returns
+        -------
+        pd.DataFrame
+            Combined scanner result DataFrame with zero truncation.
+
+        Notes
+        -----
+        [AI written]
         """
         query = (
             Query()
@@ -161,9 +218,27 @@ class UniverseManager:
         day_str: str | None = None,
         save_snapshot: bool | None = None,
     ):
-        """
-        Appends/upserts today's point-in-time universe snapshot into data/months/YYYY-MM/universe_1d.parquet
-        when saving the primary u00 universe.
+        """Upsert today's point-in-time universe snapshot into ``universe_1d.parquet``.
+
+        Parameters
+        ----------
+        df : pl.DataFrame
+            Universe constituent DataFrame returned by the TradingView scanner.
+        universe_code : str
+            Universe identifier (snapshot is only saved for the primary ``u00`` universe by default).
+        day_str : str or None, optional
+            Override ``YYYY-MM-DD`` snapshot date; defaults to the current ET date.
+        save_snapshot : bool or None, optional
+            Explicitly enable or disable snapshot persistence regardless of ``universe_code``.
+
+        Returns
+        -------
+        None
+            Atomically writes or upserts ``data/months/YYYY-MM/universe_1d.parquet`` when enabled.
+
+        Notes
+        -----
+        [AI written]
         """
         if universe_code != 'u00' or df.is_empty():
             return
@@ -236,8 +311,21 @@ class UniverseManager:
 
     @staticmethod
     def gen_csv(universe_code: str):
-        """
-        Generates a CSV file for the given universe code based on its inclusion criteria. Logs any changes.
+        """Generate universe CSV files and point-in-time snapshot from scanner inclusion criteria.
+
+        Parameters
+        ----------
+        universe_code : str
+            Universe identifier key defined in ``UniverseManager.universe_dict``.
+
+        Returns
+        -------
+        None
+            Writes ``{universe_code}_long.csv``, ``{universe_code}.csv``, snapshot Parquet, and change log.
+
+        Notes
+        -----
+        [AI re-factored]
         """
         if universe_code not in UniverseManager.universe_dict:
             raise ValueError(f"Universe code {universe_code} not found in universe dictionary.")
@@ -269,8 +357,21 @@ class UniverseManager:
 
     @staticmethod
     def get_universe_stats(df: pl.DataFrame) -> dict:
-        """
-        Returns structured statistics and asset breakdown for a universe DataFrame.
+        """Compute summary statistics and asset-type breakdown for a universe DataFrame.
+
+        Parameters
+        ----------
+        df : pl.DataFrame
+            Universe constituent DataFrame (typically loaded from ``{code}_long.csv``).
+
+        Returns
+        -------
+        dict
+            Dictionary containing total counts and asset-type breakdown metrics.
+
+        Notes
+        -----
+        [AI written]
         """
         symbol_count = len(df) if not df.is_empty() else 0
         stocks_count = len(df.filter(pl.col('type') == 'stock')) if not df.is_empty() and 'type' in df.columns else 0
@@ -285,10 +386,24 @@ class UniverseManager:
 
     @staticmethod
     def get_stale_invalid_symbols(min_days: int | None = None, as_of: date | None = None) -> set[str]:
-        """
-        Inspect recent ``symbol_errors__MM_YYYY.log`` files and return symbols that
-        failed Schwab quotes on every logged day across the last ``min_days`` consecutive
-        days ending on ``as_of``.
+        """Identify symbols that failed Schwab quotes across consecutive recent log days.
+
+        Parameters
+        ----------
+        min_days : int or None, optional
+            Number of consecutive logged days required to mark a symbol stale.
+        as_of : date or None, optional
+            Reference end date for log inspection; defaults to today in ET.
+
+        Returns
+        -------
+        set[str]
+            Set of ticker symbols that failed on every logged day in the inspection window.
+
+        Notes
+        -----
+        Scans recent ``symbol_errors__MM_YYYY.log`` files ending on ``as_of``.
+        [AI written]
         """
         days_req = UniverseManager.stale_invalid_min_days if min_days is None else int(min_days)
         if days_req <= 0:
@@ -333,6 +448,17 @@ class UniverseManager:
 
     @staticmethod
     def _load_suppressed_invalid_symbols() -> dict[str, str]:
+        """Load persistently suppressed stale invalid symbols from disk.
+
+        Returns
+        -------
+        dict[str, str]
+            Mapping of suppressed ticker symbols to their suppression reason or date string.
+
+        Notes
+        -----
+        [AI written]
+        """
         path = UniverseManager.universe_folder_path / "stale_invalid_symbols.json"
         if not path.exists():
             return {}
@@ -346,6 +472,22 @@ class UniverseManager:
 
     @staticmethod
     def _save_suppressed_invalid_symbols(suppressed: dict[str, str]) -> None:
+        """Atomically persist the suppressed stale invalid symbols map to JSON.
+
+        Parameters
+        ----------
+        suppressed : dict[str, str]
+            Mapping of suppressed ticker symbols to their suppression reason or date string.
+
+        Returns
+        -------
+        None
+            Writes ``universes/stale_invalid_symbols.json`` via atomic temp-file replacement.
+
+        Notes
+        -----
+        [AI written]
+        """
         path = UniverseManager.universe_folder_path / "stale_invalid_symbols.json"
         if not suppressed and not path.exists():
             return
@@ -364,8 +506,21 @@ class UniverseManager:
 
     @staticmethod
     def regen_csv(universe_code: str):
-        """
-        Regenerates the CSV files for the given universe code.
+        """Regenerate universe CSV files while enforcing hysteresis and stale-symbol pruning.
+
+        Parameters
+        ----------
+        universe_code : str
+            Universe identifier key defined in ``UniverseManager.universe_dict``.
+
+        Returns
+        -------
+        None
+            Updates universe CSVs, snapshots, suppression list, status metrics, and change log.
+
+        Notes
+        -----
+        [AI re-factored]
         """
         long_csv_path = UniverseManager.universe_folder_path / f"{universe_code}_long.csv"
         short_csv_path = UniverseManager.universe_folder_path / f"{universe_code}.csv"
@@ -492,8 +647,21 @@ class UniverseManager:
 
     @staticmethod
     def return_universe_list(universe_code: str) -> list:
-        """
-        Returns the list of stock names in the given universe code.
+        """Read and return the list of ticker symbols in a universe CSV file.
+
+        Parameters
+        ----------
+        universe_code : str
+            Universe identifier corresponding to ``universes/{universe_code}.csv``.
+
+        Returns
+        -------
+        list
+            List of ticker symbol strings, or an empty list if the CSV is empty.
+
+        Notes
+        -----
+        [AI re-factored]
         """
         csv_path = UniverseManager.universe_folder_path / f"{universe_code}.csv"
         if not os.path.exists(csv_path):
@@ -506,16 +674,24 @@ class UniverseManager:
     
     @staticmethod
     def return_universe_quotes_raw(universe_code: str, fields: str | None = None) -> tuple[pl.DataFrame|None, list]:
-        """
-        Return the raw DataFrame of stock quotes for a universe.
+        """Fetch raw Schwab Level-1 quotes concurrently for all symbols in a universe.
 
         Parameters
         ----------
         universe_code : str
-            Universe identifier. It will be coerced to a stripped string.
-        fields : str | None, optional
-            Optional comma-separated Schwab root fields (e.g. 'quote,reference,extended,regular'
-            to skip downloading static daily fundamentals on 5-minute ticks).
+            Universe identifier whose symbols should be quoted.
+        fields : str or None, optional
+            Optional comma-separated Schwab root fields (e.g., ``'quote,reference,extended,regular'``)
+            to avoid fetching static daily fundamentals on 5-minute ticks.
+
+        Returns
+        -------
+        tuple[pl.DataFrame or None, list]
+            Tuple of ``(quotes_dataframe, error_symbols)`` where the DataFrame is ``None`` on total failure.
+
+        Notes
+        -----
+        [AI re-factored]
         """
         # Normalize and validate input early
         universe_code = str(universe_code).strip()
@@ -557,6 +733,24 @@ class UniverseManager:
                     session.headers.update({'Authorization': f'Bearer {access_token}'})
 
                 def _fetch_batch(idx: int, batch: list[str]) -> tuple[int, dict | None, str | None]:
+                    """Fetch a single batch of Schwab quotes with one token-refresh retry.
+
+                    Parameters
+                    ----------
+                    idx : int
+                        Zero-based batch index for ordered error reporting.
+                    batch : list[str]
+                        List of ticker symbols to request in this batch.
+
+                    Returns
+                    -------
+                    tuple[int, dict or None, str or None]
+                        Tuple of ``(batch_index, json_payload, error_message)``.
+
+                    Notes
+                    -----
+                    [AI written]
+                    """
                     try:
                         params = client._parse_params({
                             'symbols': client._format_list(batch),

@@ -9,8 +9,16 @@ LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__
 
 
 def get_cron_pipeline_matrix():
-    """
-    Returns the schedule matrix of highlighted background jobs and raw execution log content.
+    """Build the scheduled pipeline job matrix and tail of the cron execution log.
+
+    Returns
+    -------
+    dict
+        Dictionary with ``jobs`` (list of job status dicts) and ``cron_log_text`` (tail string).
+
+    Notes
+    -----
+    [AI written]
     """
     temp_cron_file = os.path.join(LOGS_DIR, 'temp_cron_log.log')
     cron_log_content = ""
@@ -36,6 +44,24 @@ def get_cron_pipeline_matrix():
     cron_status = s_data.get('cron_status', {}) if isinstance(s_data.get('cron_status'), dict) else {}
 
     def get_job_status(event_key, job_time_str):
+        """Resolve the current display status for a scheduled pipeline job.
+
+        Parameters
+        ----------
+        event_key : str
+            Key inside ``status.json['cron_status']``.
+        job_time_str : str
+            Human-readable scheduled time string (e.g., ``'03:15 AM'`` or ``'5-Min Cadence'``).
+
+        Returns
+        -------
+        str
+            Status label such as ``'Active'``, ``'Completed'``, ``'Running'``, or ``'Scheduled'``.
+
+        Notes
+        -----
+        [AI written]
+        """
         if job_time_str == '5-Min Cadence':
             return 'Active'
 
@@ -126,14 +152,43 @@ def get_cron_pipeline_matrix():
 
 
 def get_symbol_change_logs(months_limit=6):
-    """
-    Parses universe_change__{MM_YYYY}.log files into structured entries, limited to the last 6 months.
+    """Parse recent monthly universe change log files into structured entries.
+
+    Parameters
+    ----------
+    months_limit : int, optional
+        Maximum number of most recent monthly log files to read (default ``6``).
+
+    Returns
+    -------
+    list[dict]
+        List of parsed log entry dicts ordered newest first.
+
+    Notes
+    -----
+    [AI written]
     """
     pattern = os.path.join(LOGS_DIR, 'universe_change__*.log')
     all_files = glob.glob(pattern)
     
     # Sort files by extracted year and month in descending order
     def parse_file_date(filepath):
+        """Extract a sortable ``(year, month)`` tuple from a universe change log filename.
+
+        Parameters
+        ----------
+        filepath : str
+            Path to a ``universe_change__MM_YYYY.log`` file.
+
+        Returns
+        -------
+        tuple[int, int]
+            ``(year, month)`` sort key, or ``(0, 0)`` if the filename does not match.
+
+        Notes
+        -----
+        [AI written]
+        """
         basename = os.path.basename(filepath)
         match = re.search(r'universe_change__(\d{2})_(\d{4})\.log', basename)
         if match:
@@ -205,8 +260,16 @@ def get_symbol_change_logs(months_limit=6):
 
 
 def get_system_error_logs():
-    """
-    Parses symbol error and category error logs from logs/ directory.
+    """Collect reversed log lines from all ``*error*.log`` files under ``logs/``.
+
+    Returns
+    -------
+    list[dict]
+        List of dictionaries each containing ``filename`` and ``line``.
+
+    Notes
+    -----
+    [AI written]
     """
     pattern = os.path.join(LOGS_DIR, '*error*.log')
     error_files = sorted(glob.glob(pattern), reverse=True)

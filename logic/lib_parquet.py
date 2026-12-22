@@ -57,6 +57,22 @@ KNOWN_EXCHANGES = {'N', 'A', '9', 'P', 'Q', 'Z', 'B', 'V', '3', 'F'}  # 'F' = NY
 
 
 def get_paths(data_path: Path | None = None) -> dict[str, Path]:
+    """Return canonical directory paths for the Parquet Lakehouse layout.
+
+    Parameters
+    ----------
+    data_path : Path or None, optional
+        Root data directory; defaults to ``DEFAULT_DATA_PATH`` when ``None``.
+
+    Returns
+    -------
+    dict[str, Path]
+        Mapping with keys ``'base'``, ``'staging'``, ``'months'``, ``'historic_daily'``, and ``'reference'``.
+
+    Notes
+    -----
+    [AI written]
+    """
     base = Path(data_path) if data_path is not None else DEFAULT_DATA_PATH
     return {
         'base': base,
@@ -74,6 +90,30 @@ def atomic_write_parquet(
     compression_level: int = 3,
     row_group_size: int | None = None,
 ) -> None:
+    """Atomically write a Polars DataFrame to a Zstd-compressed Parquet file.
+
+    Parameters
+    ----------
+    df : pl.DataFrame
+        DataFrame to serialize to Parquet.
+    target_path : Path
+        Destination file path.
+    compression : str, optional
+        Parquet compression codec (default ``'zstd'``).
+    compression_level : int, optional
+        Compression level passed to Polars (default ``3``).
+    row_group_size : int or None, optional
+        Optional row-group size override for Parquet writers.
+
+    Returns
+    -------
+    None
+        Writes to a sibling temp file with statistics enabled and swaps via ``os.replace``.
+
+    Notes
+    -----
+    [AI written]
+    """
     target_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = target_path.with_name(f".{target_path.name}.{os.getpid()}.tmp")
     try:
@@ -101,9 +141,28 @@ def stream_merge_5m_files_sorted(
     ident_batch_size: int = 400,
     row_group_size: int = 100_000,
 ) -> int:
-    """
-    Merges daily/monthly 5m Parquet files into a single globally (ident, ts)-sorted
-    Parquet file using bounded (<1.2 GB) memory by streaming symbol batches in sorted order.
+    """Merge 5-minute Parquet files into a globally ``(ident, ts)``-sorted archive using bounded memory.
+
+    Parameters
+    ----------
+    parquet_files : list[Path]
+        Source daily or monthly 5-minute Parquet files to merge.
+    target_path : Path
+        Destination Parquet path written atomically.
+    ident_batch_size : int, optional
+        Number of sorted symbols processed per streaming batch (default ``400``).
+    row_group_size : int, optional
+        Target Parquet row-group size for the output file (default ``100_000``).
+
+    Returns
+    -------
+    int
+        Total number of rows written to ``target_path``.
+
+    Notes
+    -----
+    Streams symbol batches to stay under ~1.2 GB RAM.
+    [AI written]
     """
     if not parquet_files:
         return 0
@@ -175,7 +234,22 @@ def stream_merge_5m_files_sorted(
 
 
 def _hash_file_sha256(path: Path) -> str:
-    """Computes the hex SHA-256 digest of a file in 1 MiB chunks."""
+    """Compute the hexadecimal SHA-256 digest of a file in 1 MiB chunks.
+
+    Parameters
+    ----------
+    path : Path
+        File path to hash.
+
+    Returns
+    -------
+    str
+        Lowercase hexadecimal SHA-256 digest string.
+
+    Notes
+    -----
+    [AI written]
+    """
     h = hashlib.sha256()
     with open(path, 'rb') as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b''):
@@ -184,7 +258,22 @@ def _hash_file_sha256(path: Path) -> str:
 
 
 def write_sha256sums(folder: Path) -> Path | None:
-    """Computes GNU sha256sum-compatible checksums for all .parquet files in folder."""
+    """Compute GNU ``sha256sum``-compatible checksums for all Parquet files in a folder.
+
+    Parameters
+    ----------
+    folder : Path
+        Directory containing ``.parquet`` files to checksum.
+
+    Returns
+    -------
+    Path or None
+        Path to the written ``SHA256SUMS`` manifest, or ``None`` if no Parquet files exist.
+
+    Notes
+    -----
+    [AI written]
+    """
     if not folder.exists():
         return None
     pq_files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix == '.parquet')
@@ -199,9 +288,22 @@ def write_sha256sums(folder: Path) -> Path | None:
 
 
 def update_sha256sum_entry(file_path: Path) -> Path | None:
-    """
-    Incrementally updates a single `.parquet` file's digest inside `file_path.parent / 'SHA256SUMS'`
-    so sibling large archives (e.g. `quotes_5m.parquet`) do not need to be re-hashed on daily writes.
+    """Incrementally update a single Parquet file's digest inside ``SHA256SUMS``.
+
+    Parameters
+    ----------
+    file_path : Path
+        Path to the updated ``.parquet`` file whose entry should be refreshed.
+
+    Returns
+    -------
+    Path or None
+        Path to the updated ``SHA256SUMS`` manifest, or ``None`` if the file does not exist.
+
+    Notes
+    -----
+    Avoids re-hashing sibling large archives (such as ``quotes_5m.parquet``) on daily writes.
+    [AI written]
     """
     if not file_path.exists() or file_path.suffix != '.parquet':
         return None
@@ -230,7 +332,22 @@ def update_sha256sum_entry(file_path: Path) -> Path | None:
 
 
 def _parse_date_col_expr(col_name: str) -> pl.Expr:
-    """Safely parses ISO date strings ('2026-11-12T00:00:00Z' or '2026-11-12') or YYYYMMDD floats into pl.Date."""
+    """Build a Polars expression that safely parses ISO strings or ``YYYYMMDD`` floats into ``pl.Date``.
+
+    Parameters
+    ----------
+    col_name : str
+        Name of the source column to parse.
+
+    Returns
+    -------
+    pl.Expr
+        Polars expression yielding ``pl.Date`` values (null when unparseable).
+
+    Notes
+    -----
+    [AI written]
+    """
     s = pl.col(col_name).cast(pl.Utf8, strict=False).str.strip_chars()
     # Handle both '2026-07-15...' and '20260715' / '20260715.0'
     cleaned = (
@@ -256,12 +373,34 @@ def clean_5m_quotes_df(
     log_error_categories_fn: Callable[[list, str], None] | None = None,
     is_backfilled: bool = False,
 ) -> pl.DataFrame:
-    """
-    Cleans a raw Schwab quotes DataFrame into the canonical QUOTES_5M_SCHEMA:
-      - Extracts & logs invalidSymbols from 'errors' rows
-      - Preserves lossless string categories while logging unseen codes
-      - Sanitizes extended-hours 0.0 sentinel prices when extended.quoteTime == 0
-      - Computes incremental bar_volume_5m when prev_tick_df is from the same day
+    """Normalize a raw Schwab quotes DataFrame into ``QUOTES_5M_SCHEMA``.
+
+    Parameters
+    ----------
+    raw_quotes_df : pl.DataFrame
+        Raw flattened quotes DataFrame from ``UniverseManager.return_universe_quotes_raw``.
+    day_str : str
+        Trading date in ``YYYY-MM-DD`` format.
+    time_str : str
+        Slot time label in ``HH:MM`` format (ET).
+    prev_tick_df : pl.DataFrame or None, optional
+        Previous same-day tick used to compute incremental ``bar_volume_5m``.
+    log_error_symbols_fn : Callable[[list], None] or None, optional
+        Optional callback receiving extracted ``errors.invalidSymbols``.
+    log_error_categories_fn : Callable[[list, str], None] or None, optional
+        Optional callback logging unseen categorical values.
+    is_backfilled : bool, optional
+        Flag marking rows sourced from historical backfill (default ``False``).
+
+    Returns
+    -------
+    pl.DataFrame
+        Cleaned DataFrame conforming to ``QUOTES_5M_SCHEMA``.
+
+    Notes
+    -----
+    Preserves lossless string categories and sanitizes extended-hours ``0.0`` sentinel prices when ``extended.quoteTime == 0``.
+    [AI written]
     """
     df = raw_quotes_df
     if 'ident' in df.columns:
@@ -399,6 +538,32 @@ def write_5m_quote_tick(
     log_error_symbols_fn: Callable[[list], None] | None = None,
     log_error_categories_fn: Callable[[list, str], None] | None = None,
 ) -> dict[str, Any]:
+    """Clean and atomically write a 5-minute quote tick and ``staging/latest.parquet``.
+
+    Parameters
+    ----------
+    raw_quotes_df : pl.DataFrame
+        Raw flattened quotes DataFrame for the current tick.
+    day_str : str
+        Trading date in ``YYYY-MM-DD`` format.
+    time_str : str
+        Slot time label in ``HH:MM`` format (ET).
+    data_path : Path or None, optional
+        Override lakehouse root directory; uses ``DEFAULT_DATA_PATH`` when ``None``.
+    log_error_symbols_fn : Callable[[list], None] or None, optional
+        Optional callback receiving invalid symbol tickers.
+    log_error_categories_fn : Callable[[list, str], None] or None, optional
+        Optional callback logging unseen categorical values.
+
+    Returns
+    -------
+    dict[str, Any]
+        Result dictionary with ``success``, ``symbols_written``, and (when written) ``tick_path``.
+
+    Notes
+    -----
+    [AI written]
+    """
     paths = get_paths(data_path)
     latest_path = paths['staging'] / 'latest.parquet'
     prev_df = None
@@ -433,10 +598,22 @@ def write_5m_quote_tick(
 
 
 def recompute_day_bar_volume(df_day: pl.DataFrame) -> pl.DataFrame:
-    """
-    Recomputes exact 5m delta bar_volume_5m across a sorted single-day DataFrame:
-      - Preserves live cross-midnight delta on the day's first bar (`prev_vol is null`) when already populated
-      - Detects mid-day/pre-market SIP session resets (`totalVolume < prev_vol`) and uses `totalVolume` directly
+    """Recompute exact 5-minute incremental ``bar_volume_5m`` across a sorted single-day DataFrame.
+
+    Parameters
+    ----------
+    df_day : pl.DataFrame
+        Single-day 5-minute quote DataFrame sorted by ``(ident, ts)``.
+
+    Returns
+    -------
+    pl.DataFrame
+        DataFrame with updated ``bar_volume_5m`` values.
+
+    Notes
+    -----
+    Preserves live cross-midnight deltas on the day's first bar and handles mid-day SIP session resets where ``totalVolume < prev_vol``.
+    [AI written]
     """
     if df_day.is_empty():
         return df_day
@@ -470,9 +647,26 @@ def compact_day(
     data_path: Path | None = None,
     prune_old_staging: bool = True,
 ) -> Path | None:
-    """
-    Compacts data/staging/YYYY-MM-DD/*.parquet into data/months/YYYY-MM/daily/YYYY-MM-DD.parquet,
-    sorted by (ident, ts) with row_group_size=100_000. Prunes staging directories >24h old.
+    """Compact one day's staging tick files into a sorted daily Parquet file.
+
+    Parameters
+    ----------
+    day_str : str
+        Target date in ``YYYY-MM-DD`` format.
+    data_path : Path or None, optional
+        Override lakehouse root directory; uses ``DEFAULT_DATA_PATH`` when ``None``.
+    prune_old_staging : bool, optional
+        If ``True``, remove staging directories older than 24 hours after compaction.
+
+    Returns
+    -------
+    Path or None
+        Path to ``data/months/YYYY-MM/daily/YYYY-MM-DD.parquet``, or ``None`` if no ticks exist.
+
+    Notes
+    -----
+    Sorts by ``(ident, ts)`` with ``row_group_size=100_000``.
+    [AI written]
     """
     paths = get_paths(data_path)
     d_clean = day_str[:10]
@@ -512,10 +706,28 @@ def compact_month(
     data_path: Path | None = None,
     overwrite_existing: bool = True,
 ) -> Path | None:
-    """
-    Consolidates all daily files (and any uncompacted staging days) for YYYY-MM into
-    data/months/YYYY-MM/quotes_5m.parquet (sorted by ident, ts), syncs edgar_filings.parquet,
-    removes daily/ if the month is in the past, and writes SHA256SUMS.
+    """Consolidate a month's daily and staging 5m files into ``quotes_5m.parquet``.
+
+    Parameters
+    ----------
+    year : int
+        Four-digit calendar year.
+    month : int
+        Calendar month number (1–12).
+    data_path : Path or None, optional
+        Override lakehouse root directory; uses ``DEFAULT_DATA_PATH`` when ``None``.
+    overwrite_existing : bool, optional
+        If ``True``, rebuild an existing ``quotes_5m.parquet`` archive.
+
+    Returns
+    -------
+    Path or None
+        Path to the consolidated ``quotes_5m.parquet``, or ``None`` if nothing was compacted.
+
+    Notes
+    -----
+    Also syncs ``edgar_filings.parquet``, removes ``daily/`` for past months, and writes ``SHA256SUMS``.
+    [AI written]
     """
     paths = get_paths(data_path)
     ym = f"{int(year):04d}-{int(month):02d}"
@@ -598,9 +810,29 @@ def write_1d_fundamentals(
     log_error_symbols_fn: Callable[[list], None] | None = None,
     log_error_categories_fn: Callable[[list, str], None] | None = None,
 ) -> bool:
-    """
-    Cleans and upserts daily Schwab fundamental & reference variables into
-    data/months/YYYY-MM/fundamentals_1d.parquet with lossless String & Date types.
+    """Clean and upsert daily Schwab fundamental and reference fields into ``fundamentals_1d.parquet``.
+
+    Parameters
+    ----------
+    raw_df : pl.DataFrame
+        Raw flattened Schwab quote/fundamental DataFrame for ``day_str``.
+    day_str : str
+        Trading date in ``YYYY-MM-DD`` format.
+    data_path : Path or None, optional
+        Override lakehouse root directory; uses ``DEFAULT_DATA_PATH`` when ``None``.
+    log_error_symbols_fn : Callable[[list], None] or None, optional
+        Optional callback receiving invalid symbol tickers.
+    log_error_categories_fn : Callable[[list, str], None] or None, optional
+        Optional callback logging unseen categorical values.
+
+    Returns
+    -------
+    bool
+        ``True`` if fundamental rows were written, ``False`` if input had no valid rows.
+
+    Notes
+    -----
+    [AI written]
     """
     paths = get_paths(data_path)
     df = raw_df
@@ -702,10 +934,25 @@ def safe_write_bars_1d(
     bars_path: Path,
     min_expected_rows: int = 0,
 ) -> None:
-    """
-    Pre-swap validation gate + rolling `.bak` rotation before updating `bars_1d.parquet`.
-    Validates schema columns, clamps OHLC bounds (`low <= open,close <= high`), enforces
-    non-shrinking row count and `null_close == 0`, rotates a `.bak` backup, and atomically replaces.
+    """Validate, clamp OHLC bounds, rotate a ``.bak`` backup, and atomically write ``bars_1d.parquet``.
+
+    Parameters
+    ----------
+    merged : pl.DataFrame
+        Candidate full ``bars_1d`` DataFrame to validate and persist.
+    bars_path : Path
+        Target path to ``historic_daily/bars_1d.parquet``.
+    min_expected_rows : int, optional
+        Minimum row count required to pass the validation gate (default ``0``).
+
+    Returns
+    -------
+    None
+        Atomically replaces ``bars_path`` after passing schema, OHLC, and null-close checks.
+
+    Notes
+    -----
+    [AI written]
     """
     missing_cols = [c for c in BARS_1D_SCHEMA if c not in merged.columns]
     if missing_cols:
@@ -738,10 +985,26 @@ def append_daily_bars_from_quotes(
     quotes_df: pl.DataFrame,
     data_path: Path | None = None,
 ) -> int:
-    """
-    Appends/upserts today's actual (unadjusted as-traded) daily OHLCV bar across all symbols
-    into data/historic_daily/bars_1d.parquet directly from the post-close batch quotes() snapshot
-    in <0.1s with ZERO per-stock price_history API calls.
+    """Upsert today's unadjusted daily OHLCV bars into ``bars_1d.parquet`` from a post-close quote snapshot.
+
+    Parameters
+    ----------
+    day_str : str
+        Trading date in ``YYYY-MM-DD`` format.
+    quotes_df : pl.DataFrame
+        Raw post-close Schwab batch ``quotes()`` DataFrame.
+    data_path : Path or None, optional
+        Override lakehouse root directory; uses ``DEFAULT_DATA_PATH`` when ``None``.
+
+    Returns
+    -------
+    int
+        Number of daily bar rows upserted for ``day_str``.
+
+    Notes
+    -----
+    Requires zero per-stock ``price_history`` API calls.
+    [AI written]
     """
     if quotes_df is None or quotes_df.is_empty():
         return 0
@@ -754,6 +1017,22 @@ def append_daily_bars_from_quotes(
         return 0
 
     def _col_or_null(name: str) -> pl.Expr:
+        """Return a Float64 cast expression for a column if present, or a typed null literal.
+
+        Parameters
+        ----------
+        name : str
+            Column name to look up in the local quotes DataFrame.
+
+        Returns
+        -------
+        pl.Expr
+            Float64 column expression or typed null literal expression.
+
+        Notes
+        -----
+        [AI written]
+        """
         return pl.col(name).cast(pl.Float64, strict=False) if name in df.columns else pl.lit(None, dtype=pl.Float64)
 
     close_expr = pl.coalesce([
@@ -801,11 +1080,28 @@ def unadjust_schwab_daily_candles(
     splits: list[dict],
     special_divs: list[dict] | None = None,
 ) -> pl.DataFrame:
-    """
-    Converts Schwab's split/special-dividend-adjusted daily price_history candles back
-    into actual (as-traded) OHLCV using historical split events (date, ratio) and
-    optional special cash dividends (date, amount, type), self-verifying continuity across
-    each event ex-date so unadjusted raw Schwab candles are never double-adjusted.
+    """Convert adjusted Schwab daily candles back into actual as-traded OHLCV bars.
+
+    Parameters
+    ----------
+    candles : list[dict]
+        Daily candle dictionaries returned by Schwab ``price_history``.
+    symbol : str
+        Ticker symbol assigned to the output rows.
+    splits : list[dict]
+        Historical split events containing ``date`` and ``ratio``.
+    special_divs : list[dict] or None, optional
+        Optional special cash dividend records containing ``date``, ``amount``, and ``type``.
+
+    Returns
+    -------
+    pl.DataFrame
+        Unadjusted actual-price daily OHLCV DataFrame matching the ``bars_1d`` schema.
+
+    Notes
+    -----
+    Self-verifies price continuity across each event ex-date so unadjusted raw candles are never double-adjusted.
+    [AI written]
     """
     if not candles:
         return pl.DataFrame(schema=BARS_1D_SCHEMA)
@@ -978,12 +1274,30 @@ def save_corporate_actions_range(
     symbols: list[str] | None = None,
     use_polygon: bool | None = None,
 ) -> pl.DataFrame:
-    """
-    Fetches corporate actions over [start_day, end_day] indexed strictly by EX-DATE using:
-      1. Polygon/Massive market-wide v3 splits & dividends (Primary — 2 HTTP calls total)
-      2. Alpaca CorporateActionsClient over [start-45d, end+15d] (Secondary — catches stock_dividends & symbol renames)
-      3. Local Schwab fundamentals_1d.parquet fallback (Tertiary — divExDate == ex_date)
-        Upserts into months/YYYY-MM/corporate_actions.parquet and historic_daily/corporate_actions_all.parquet.
+    """Fetch and persist corporate actions over a date range indexed strictly by ex-date.
+
+    Parameters
+    ----------
+    start_day : str
+        Inclusive start ex-date in ``YYYY-MM-DD`` format.
+    end_day : str or None, optional
+        Inclusive end ex-date; defaults to ``start_day`` when ``None``.
+    data_path : Path or None, optional
+        Override lakehouse root directory; uses ``DEFAULT_DATA_PATH`` when ``None``.
+    symbols : list[str] or None, optional
+        Optional universe symbol filter for saved actions.
+    use_polygon : bool or None, optional
+        Explicitly enable/disable Polygon as the primary corporate-actions source.
+
+    Returns
+    -------
+    pl.DataFrame
+        Combined corporate-actions DataFrame upserted for the requested range.
+
+    Notes
+    -----
+    Priority order: (1) Polygon/Massive market-wide v3 API, (2) windowed Alpaca CorporateActionsClient, (3) local Schwab ``fundamentals_1d.parquet`` fallback. Upserts both monthly and ``historic_daily/corporate_actions_all.parquet``.
+    [AI written]
     """
     paths = get_paths(data_path)
     s_str = start_day[:10]
@@ -1276,10 +1590,28 @@ def backfill_intraday_day_from_schwab(
     data_path: Path | None = None,
     pace_seconds: float = 0.55,
 ) -> Path | None:
-    """
-    Recovers missed 5-minute intraday bars for day_str (up to ~6.5 months back) from Schwab's
-    price_history(frequencyType='minute', frequency=5, needExtendedHoursData=True) endpoint,
-    marking rows with is_backfilled=True.
+    """Backfill missed 5-minute intraday bars for a single day from Schwab ``price_history``.
+
+    Parameters
+    ----------
+    day_str : str
+        Target trading date in ``YYYY-MM-DD`` format (up to ~6.5 months back).
+    symbols : list[str]
+        List of ticker symbols to backfill.
+    data_path : Path or None, optional
+        Override lakehouse root directory; uses ``DEFAULT_DATA_PATH`` when ``None``.
+    pace_seconds : float, optional
+        Delay in seconds between per-symbol API requests (default ``0.55``).
+
+    Returns
+    -------
+    Path or None
+        Path to the written daily 5m Parquet file, or ``None`` if no bars were recovered.
+
+    Notes
+    -----
+    Requests extended-hours 5m candles and marks recovered rows with ``is_backfilled=True``.
+    [AI written]
     """
     from zoneinfo import ZoneInfo
     from logic.lib_clients import create_client_schwab

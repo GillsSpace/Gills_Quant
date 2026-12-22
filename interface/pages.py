@@ -14,12 +14,41 @@ bp = Blueprint('main', __name__)
 
 @bp.route('/')
 def home():
+    """Render the main dashboard homepage with token status and lakehouse KPIs.
+
+    Returns
+    -------
+    str
+        Rendered ``pages/home.html`` HTML response.
+
+    Notes
+    -----
+    [AI re-factored]
+    """
     token_str = get_schwab_refresh_token_expiry_display()
     stats = get_dashboard_stats()
     return render_template('pages/home.html', tokens=token_str, stats=stats)
 
 
 def compute_fundamental_status(day_str, fundamentals_collected):
+    """Determine the display badge label and color for daily fundamental ingestion status.
+
+    Parameters
+    ----------
+    day_str : str
+        Target date string in ``YYYY-MM-DD`` format.
+    fundamentals_collected : bool
+        Whether daily fundamentals were successfully collected for ``day_str``.
+
+    Returns
+    -------
+    dict
+        Mapping with ``label`` and CSS ``color`` strings.
+
+    Notes
+    -----
+    [AI written]
+    """
     if fundamentals_collected:
         return {'label': 'Collected (04:00 AM)', 'color': 'var(--accent-emerald)'}
 
@@ -41,6 +70,17 @@ def compute_fundamental_status(day_str, fundamentals_collected):
 
 @bp.route('/database')
 def database():
+    """Render the Database Explorer page populated with cached lakehouse telemetry.
+
+    Returns
+    -------
+    str
+        Rendered ``pages/database.html`` HTML response.
+
+    Notes
+    -----
+    [AI written]
+    """
     pq_info = get_parquet_database_info()
     if pq_info is not None:
         td_status = compute_fundamental_status(pq_info['today_stats']['day'], pq_info['today_stats']['fundamentals_collected'])
@@ -54,11 +94,33 @@ def database():
 
 @bp.route('/dashboard')
 def dashboard():
+    """Redirect legacy ``/dashboard`` requests to the homepage.
+
+    Returns
+    -------
+    Response
+        HTTP 302 redirect response pointing to ``/``.
+
+    Notes
+    -----
+    [AI written]
+    """
     return redirect('/')
 
 
 @bp.route('/logs')
 def logs():
+    """Render the System Operations & Logs page with cron status and log feeds.
+
+    Returns
+    -------
+    str
+        Rendered ``pages/logs.html`` HTML response.
+
+    Notes
+    -----
+    [AI written]
+    """
     cron_matrix = get_cron_pipeline_matrix()
     symbol_logs = get_symbol_change_logs(months_limit=6)
     error_logs = get_system_error_logs()
@@ -67,16 +129,49 @@ def logs():
 
 @bp.route('/trade')
 def trade():
+    """Render the blank Trade placeholder page.
+
+    Returns
+    -------
+    str
+        Rendered ``pages/trade.html`` HTML response.
+
+    Notes
+    -----
+    [AI written]
+    """
     return render_template('pages/trade.html')
 
 
 @bp.route('/paper')
 def paper():
+    """Redirect legacy ``/paper`` requests to the blank ``/trade`` page.
+
+    Returns
+    -------
+    Response
+        HTTP 302 redirect response pointing to ``/trade``.
+
+    Notes
+    -----
+    [AI written]
+    """
     return redirect('/trade')
 
 
 @bp.route('/settings')
 def settings():
+    """Render the Settings page including Schwab OAuth token status details.
+
+    Returns
+    -------
+    str
+        Rendered ``pages/settings.html`` HTML response.
+
+    Notes
+    -----
+    [AI written]
+    """
     token_status = get_schwab_token_status()
     return render_template('pages/settings.html', token_status=token_status)
 
@@ -86,12 +181,39 @@ DOCS_SITE_DIR = Path(__file__).resolve().parent / 'cache' / 'docs_site'
 
 @bp.route('/docs')
 def docs_root_redirect():
+    """Redirect ``/docs`` without a trailing slash to ``/docs/``.
+
+    Returns
+    -------
+    Response
+        HTTP 302 redirect response pointing to ``/docs/``.
+
+    Notes
+    -----
+    [AI written]
+    """
     return redirect('/docs/')
 
 
 @bp.route('/docs/')
 @bp.route('/docs/<path:subpath>')
 def docs_site(subpath: str = ''):
+    """Serve static MkDocs HTML documentation from ``interface/cache/docs_site``.
+
+    Parameters
+    ----------
+    subpath : str, optional
+        Relative path inside the built MkDocs output directory.
+
+    Returns
+    -------
+    Response
+        Static documentation file, directory index redirect, or HTTP 403/404 abort.
+
+    Notes
+    -----
+    [AI written]
+    """
     if not DOCS_SITE_DIR.exists():
         abort(404, description="Documentation site not built yet. Run `.venv/bin/mkdocs build`.")
     clean = subpath.strip('/')

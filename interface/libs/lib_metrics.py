@@ -16,9 +16,22 @@ DISPLAY_WINDOW_DAYS = 180  # Telemetry chart display window (all months are reta
 
 
 def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str, dict]:
-    """
-    Computes and caches per-day Lakehouse telemetry strictly inside `interface/cache/daily_metrics.parquet`
-    (keeping `data/` 100% free of dashboard cache files).
+    """Compute and cache per-day Lakehouse telemetry in ``interface/cache/daily_metrics.parquet``.
+
+    Parameters
+    ----------
+    force_days : list[str] or None, optional
+        Specific ``YYYY-MM-DD`` dates to recompute; defaults to the latest two days.
+
+    Returns
+    -------
+    dict[str, dict]
+        Mapping of date strings to cached completeness and NaN-percentage metrics.
+
+    Notes
+    -----
+    Stores UI cache strictly in ``interface/cache/`` so ``data/`` remains free of dashboard artifacts.
+    [AI written]
     """
     all_days = DataReader.available_days()
     if not all_days:
@@ -122,7 +135,17 @@ def refresh_daily_metrics_cache(force_days: list[str] | None = None) -> dict[str
 
 
 def get_parquet_database_info() -> dict | None:
-    """Fast Database Explorer metrics backed by `interface/cache/daily_metrics.parquet`."""
+    """Build Database Explorer telemetry, disk usage, and schema metadata from cache.
+
+    Returns
+    -------
+    dict or None
+        Structured telemetry payload for ``/database``, or ``None`` if no Parquet data exists.
+
+    Notes
+    -----
+    [AI written]
+    """
     if not DataReader.has_parquet_data():
         return None
 
@@ -166,6 +189,22 @@ def get_parquet_database_info() -> dict | None:
         htb_nans.append(day_stats[d]['htb_nan_percent'])
 
     def _build_day_card(d_str: str) -> dict:
+        """Assemble daily summary card statistics for a single date.
+
+        Parameters
+        ----------
+        d_str : str
+            Target date in ``YYYY-MM-DD`` format.
+
+        Returns
+        -------
+        dict
+            Card metrics covering tick counts, fill rates, EDGAR filings, and corporate actions.
+
+        Notes
+        -----
+        [AI written]
+        """
         now = now_et()
         is_td = (d_str == today_str) or (d_str == now.strftime('%Y-%m-%d'))
         exp_t = min(288, ((now.hour * 60 + now.minute) // 5) + 1) if is_td else 288
@@ -246,6 +285,28 @@ def get_parquet_database_info() -> dict | None:
     fvars_all = sorted(list(DataManager.fundamental_fields) + list(DataManager.extra_fundamental_fields))
 
     def _schema_cols(parquet_path: Path | None, exclude: set[str], fallback: list[str], sort_cols: bool = False) -> list[str]:
+        """Inspect non-excluded column names from a Parquet file schema with fallback.
+
+        Parameters
+        ----------
+        parquet_path : Path or None
+            Path to the Parquet file to inspect.
+        exclude : set[str]
+            Key/index column names omitted from the returned variable list.
+        fallback : list[str]
+            Default column list returned if the file is missing or unreadable.
+        sort_cols : bool, optional
+            If ``True``, return column names sorted alphabetically.
+
+        Returns
+        -------
+        list[str]
+            List of variable column names.
+
+        Notes
+        -----
+        [AI written]
+        """
         if parquet_path is not None and parquet_path.exists():
             try:
                 cols = [c for c in pl.scan_parquet(parquet_path).collect_schema().names() if c not in exclude]

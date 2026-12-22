@@ -6,12 +6,34 @@ class TestSmoke(unittest.TestCase):
     """Fast smoke tests verifying service entrypoints, portal routes, and reader guardrails."""
 
     def test_master_script_imports(self):
+        """Verify the master control service module imports cleanly with expected entrypoints.
+
+        Returns
+        -------
+        None
+            Asserts ``run_tick`` and ``run_service_loop`` are callable.
+
+        Notes
+        -----
+        [AI written]
+        """
         import scripts.gill_01_master as master
 
         self.assertTrue(callable(getattr(master, "run_tick", None)))
         self.assertTrue(callable(getattr(master, "run_service_loop", None)))
 
     def test_portal_routes_200(self):
+        """Verify primary portal routes, redirects, and mocked diagnostics endpoint respond correctly.
+
+        Returns
+        -------
+        None
+            Asserts HTTP 200 and 302 status codes via Flask's in-process test client.
+
+        Notes
+        -----
+        [AI written]
+        """
         from interface.app import app
 
         client = app.test_client()
@@ -35,6 +57,17 @@ class TestSmoke(unittest.TestCase):
             self.assertIn("schwab", resp.get_json())
 
     def test_datareader_ident_aliases_and_date_guard(self):
+        """Verify ``ident``/``idents`` alias handling and positional date-argument guards.
+
+        Returns
+        -------
+        None
+            Asserts valid alias resolution and ``ValueError`` on misplaced date arguments.
+
+        Notes
+        -----
+        [AI written]
+        """
         from logic.DataReader import DR, DataReader
 
         self.assertEqual(DataReader._resolve_ident_alias("AAPL", None), ["AAPL"])
@@ -51,6 +84,17 @@ class TestSmoke(unittest.TestCase):
             DR.build_panel_5m("2026-12-07")
 
     def test_safe_write_bars_1d_validation_and_backup(self):
+        """Verify OHLC clamping, ``.bak`` rotation, and validation rejections in ``safe_write_bars_1d``.
+
+        Returns
+        -------
+        None
+            Asserts clamped bounds, backup creation, and safe rejection of corrupt inputs.
+
+        Notes
+        -----
+        [AI written]
+        """
         import shutil
         import tempfile
         from datetime import date
@@ -94,6 +138,17 @@ class TestSmoke(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_panel_clean_and_edgar_latest_period_only(self):
+        """Verify ``Panel(clean=True)`` zero masking and EDGAR ``latest_period_only`` deduplication.
+
+        Returns
+        -------
+        None
+            Asserts raw vs. cleaned zero-mark values and comparative period filtering.
+
+        Notes
+        -----
+        [AI written]
+        """
         import shutil
         import tempfile
         from datetime import date, datetime
@@ -154,6 +209,17 @@ class TestSmoke(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_ticker_range_payload_removed_and_partial_5m(self):
+        """Verify ``get_ticker_stats_payload`` horizon selection for removed and partial-coverage tickers.
+
+        Returns
+        -------
+        None
+            Asserts expected data sources and date counts across chart horizon buttons.
+
+        Notes
+        -----
+        [AI written]
+        """
         import shutil
         import tempfile
         from datetime import date, datetime, timedelta

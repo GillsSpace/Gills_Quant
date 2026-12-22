@@ -31,6 +31,42 @@ def _plot_panel_series(
     connect_gaps: bool,
     show: bool,
 ):
+    """Render one or more aligned time series on a Matplotlib figure.
+
+    Parameters
+    ----------
+    x_dates : list
+        X-axis datetime or date labels matching the rows of ``mat``.
+    mat : np.ndarray
+        Two-dimensional value matrix shaped ``(n_points, n_symbols)``.
+    sym_list : list[str]
+        Ticker symbols corresponding to the columns of ``mat``.
+    title : str
+        Title displayed on the axes.
+    figsize : tuple[int, int]
+        Matplotlib figure size as ``(width, height)`` in inches.
+    locator_nbins : int
+        Maximum number of major x-axis tick bins.
+    xtick_rotation : int
+        Rotation angle in degrees for x-axis tick labels.
+    line_width : float
+        Line width for plotted series.
+    grid_kwargs : dict
+        Keyword arguments forwarded to ``ax.grid(True, **grid_kwargs)``.
+    connect_gaps : bool
+        If ``True``, overlay a translucent line connecting non-NaN observations.
+    show : bool
+        If ``True``, call ``plt.show()`` before returning.
+
+    Returns
+    -------
+    tuple[Figure, Axes]
+        Created Matplotlib ``(fig, ax)`` pair.
+
+    Notes
+    -----
+    [AI written]
+    """
     fig, ax = plt.subplots(figsize=figsize)
     for j, sym in enumerate(sym_list):
         vals = mat[:, j] if mat.size else np.array([])
@@ -67,9 +103,43 @@ def plot_day(
     ident: str | Sequence[str] | None = None,
     catalog=None,
 ):
-    """
-    Plots 5-minute intraday curves from the Parquet Lakehouse (`DataReader`)
-    for one or more symbols on a single trading day.
+    """Plot 5-minute intraday curves for one or more symbols on a single trading day.
+
+    Parameters
+    ----------
+    day : str
+        Trading day in ``YYYY-MM-DD`` format.
+    var : str, optional
+        Lakehouse variable name to plot (default ``'quote.mark'``).
+    idents : str or Sequence[str], optional
+        Ticker symbol or sequence of symbols to plot.
+    rth : bool, optional
+        If ``True``, restrict timestamps to NYSE regular trading hours.
+    start_time : str or None, optional
+        Optional inclusive ``HH:MM`` start time filter.
+    end_time : str or None, optional
+        Optional inclusive ``HH:MM`` end time filter.
+    adjust : bool or AdjustMode, optional
+        Corporate-action price adjustment mode passed to ``DataReader``.
+    connect_gaps : bool, optional
+        If ``True``, bridge missing observations with a translucent line.
+    reader : object, optional
+        Custom reader class/instance implementing panel builders.
+    show : bool, optional
+        If ``True``, display the plot via ``plt.show()``.
+    ident : str or Sequence[str] or None, optional
+        Legacy alias overriding ``idents`` when provided.
+    catalog : object, optional
+        Legacy alias for ``reader``.
+
+    Returns
+    -------
+    tuple[Figure, Axes]
+        Matplotlib ``(fig, ax)`` tuple returned by ``plot_range``.
+
+    Notes
+    -----
+    [AI re-factored]
     """
     return plot_range(
         start_day=day,
@@ -108,9 +178,49 @@ def plot_range(
     catalog=None,
     _single_day: bool = False,
 ):
-    """
-    Plots a multi-day range from the Parquet Lakehouse (`DataReader`) at either
-    intraday (`'5m'`, `'15m'`, `'30m'`, `'1h'`) or daily (`'1d'`) resolution.
+    """Plot a multi-day series from the Parquet Lakehouse at intraday or daily resolution.
+
+    Parameters
+    ----------
+    start_day : str
+        Inclusive start date in ``YYYY-MM-DD`` format.
+    end_day : str
+        Inclusive end date in ``YYYY-MM-DD`` format.
+    var : str, optional
+        Lakehouse variable name to plot (default ``'quote.mark'``).
+    idents : str or Sequence[str], optional
+        Ticker symbol or sequence of symbols to plot.
+    freq : str, optional
+        Bar frequency (``'5m'``, ``'15m'``, ``'30m'``, ``'1h'``, or ``'1d'``).
+    rth : bool, optional
+        If ``True``, restrict intraday plots to NYSE regular trading hours.
+    start_time : str or None, optional
+        Optional inclusive ``HH:MM`` start time filter for intraday plots.
+    end_time : str or None, optional
+        Optional inclusive ``HH:MM`` end time filter for intraday plots.
+    adjust : bool or AdjustMode, optional
+        Corporate-action price adjustment mode passed to ``DataReader``.
+    connect_gaps : bool, optional
+        If ``True``, bridge missing observations with a translucent line.
+    reader : object, optional
+        Custom reader class/instance implementing panel builders.
+    show : bool, optional
+        If ``True``, display the plot via ``plt.show()``.
+    ident : str or Sequence[str] or None, optional
+        Legacy alias overriding ``idents`` when provided.
+    catalog : object, optional
+        Legacy alias for ``reader``.
+    _single_day : bool, optional
+        Internal flag selecting compact single-day layout styling.
+
+    Returns
+    -------
+    tuple[Figure, Axes]
+        Matplotlib ``(fig, ax)`` tuple for the rendered chart.
+
+    Notes
+    -----
+    [AI re-factored]
     """
     from logic.DataReader import BAR_1D_VAR_SET, DataReader
 

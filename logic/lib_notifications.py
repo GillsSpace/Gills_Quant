@@ -9,7 +9,26 @@ from logic.lib_files import get_config, read_status, update_status
 
 
 def send_ntfy_notification(title: str, message: str, base_path: str | Path | None = None) -> None:
-    """Sends a push notification via Ntfy using the secret topic from secrets/config.json."""
+    """Send a push notification via Ntfy using the configured topic.
+
+    Parameters
+    ----------
+    title : str
+        Notification title displayed to the recipient.
+    message : str
+        Notification body text.
+    base_path : str or Path or None, optional
+        Project root directory used to locate ``secrets/config.json``.
+
+    Returns
+    -------
+    None
+        Dispatches the Ntfy notification as a side effect.
+
+    Notes
+    -----
+    [AI re-factored]
+    """
     topic = str(get_config(base_path).get("ntfy_topic") or "gills_quant_trading")
     client = python_ntfy.NtfyClient(topic=topic)
     client.send(title=title, message=message)
@@ -22,10 +41,30 @@ def send_ntfy_cooldown(
     hours: float = 6.0,
     base_path: str | Path | None = None,
 ) -> bool:
-    """
-    Sends an Ntfy push notification at most once per `hours` cooldown window for `alert_key`.
-    Persists cooldown timestamps in `status.json['alert_cooldowns']` so even across restarts
-    or 5-minute cron runs, alerts never spam repeatedly.
+    """Send an Ntfy push notification subject to a persistent cooldown window.
+
+    Parameters
+    ----------
+    alert_key : str
+        Unique identifier for the alert stored under ``status.json['alert_cooldowns']``.
+    title : str
+        Notification title.
+    message : str
+        Notification body text.
+    hours : float, optional
+        Minimum cooldown interval in hours between repeated sends for ``alert_key``.
+    base_path : str or Path or None, optional
+        Project root directory used to locate ``status.json`` and config.
+
+    Returns
+    -------
+    bool
+        ``True`` if the notification was sent and recorded, ``False`` if suppressed or failed.
+
+    Notes
+    -----
+    Persists timestamps in ``status.json['alert_cooldowns']`` to suppress spam across restarts.
+    [AI written]
     """
     now_ts = datetime.now(timezone.utc).timestamp()
     st = read_status(base_path)
@@ -58,9 +97,27 @@ def clear_ntfy_cooldown(
     recovery_message: str | None = None,
     base_path: str | Path | None = None,
 ) -> bool:
-    """
-    Clears an active alert cooldown when the condition recovers, optionally sending a one-time
-    recovery notification if the alert was previously active.
+    """Clear an active alert cooldown and optionally send a recovery notification.
+
+    Parameters
+    ----------
+    alert_key : str
+        Identifier of the alert cooldown entry to clear.
+    recovery_title : str or None, optional
+        Optional title for a one-time recovery notification.
+    recovery_message : str or None, optional
+        Optional body message for a one-time recovery notification.
+    base_path : str or Path or None, optional
+        Project root directory used to locate ``status.json`` and config.
+
+    Returns
+    -------
+    bool
+        ``True`` if an active cooldown was cleared, ``False`` if it was not active.
+
+    Notes
+    -----
+    [AI written]
     """
     st = read_status(base_path)
     cooldowns = st.get("alert_cooldowns") if isinstance(st.get("alert_cooldowns"), dict) else {}
@@ -81,7 +138,24 @@ def clear_ntfy_cooldown(
 
 
 def ping_healthcheck(url: str | None = None, base_path: str | Path | None = None) -> bool:
-    """Pings the configured Healthchecks.io heartbeat URL (stored in secrets/config.json)."""
+    """Ping the configured Healthchecks.io heartbeat URL.
+
+    Parameters
+    ----------
+    url : str or None, optional
+        Explicit heartbeat URL; if ``None``, reads ``healthchecks_url`` from config.
+    base_path : str or Path or None, optional
+        Project root directory used to locate ``secrets/config.json``.
+
+    Returns
+    -------
+    bool
+        ``True`` if the HTTP request succeeded, ``False`` if unconfigured or failed.
+
+    Notes
+    -----
+    [AI written]
+    """
     hc_url = url if url is not None else str(get_config(base_path).get("healthchecks_url") or "")
     if not hc_url:
         return False
@@ -94,7 +168,22 @@ def ping_healthcheck(url: str | None = None, base_path: str | Path | None = None
 
 
 def send_daily_notification(token_db_path: str | Path | None = None) -> None:
-    """Send a daily reminder based on the Schwab refresh-token status via shared lib_clients helper."""
+    """Send a daily Ntfy reminder reporting Schwab refresh-token expiration status.
+
+    Parameters
+    ----------
+    token_db_path : str or Path or None, optional
+        Optional path to ``secrets/tokens.db``; uses the default path when ``None``.
+
+    Returns
+    -------
+    None
+        Sends the status reminder notification via ``send_ntfy_notification``.
+
+    Notes
+    -----
+    [AI re-factored]
+    """
     st = get_schwab_token_status(token_db_path)
     if not st.get("exists"):
         send_ntfy_notification("Daily Schwab Token Check", "Schwab tokens.db is missing — re-authenticate on /settings.")

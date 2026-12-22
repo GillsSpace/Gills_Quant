@@ -8,7 +8,22 @@ from logic.DataReader import DataReader
 
 
 def _get_5m_day_coverage(symbol_str: str) -> tuple[int, date | None, date | None]:
-    """Returns `(total_days, max_day, max_rth_day)` with non-null positive `quote.mark` for `symbol_str`."""
+    """Count 5-minute coverage days and latest dates with positive ``quote.mark`` for a symbol.
+
+    Parameters
+    ----------
+    symbol_str : str
+        Normalized uppercase ticker symbol to inspect.
+
+    Returns
+    -------
+    tuple[int, date or None, date or None]
+        Tuple of ``(total_days, max_day, max_rth_day)``.
+
+    Notes
+    -----
+    [AI written]
+    """
     days_set: set[date] = set()
     rth_days_set: set[date] = set()
     scan_opts = pl.ScanCastOptions(
@@ -60,7 +75,24 @@ def _get_5m_day_coverage(symbol_str: str) -> tuple[int, date | None, date | None
 
 
 def _slice_daily_df(df: pl.DataFrame, range_norm: str) -> pl.DataFrame:
-    """Slices a `day`-sorted daily DataFrame according to the UI range button."""
+    """Slice a day-sorted daily DataFrame according to a UI time-range label.
+
+    Parameters
+    ----------
+    df : pl.DataFrame
+        Daily DataFrame sorted ascending by ``day``.
+    range_norm : str
+        Normalized range code (``'1D'``, ``'5D'``, ``'1M'``, ``'6M'``, ``'1Y'``, ``'5Y'``, or ``'ALL'``).
+
+    Returns
+    -------
+    pl.DataFrame
+        Filtered DataFrame covering the requested lookback window.
+
+    Notes
+    -----
+    [AI written]
+    """
     if df.is_empty() or range_norm == 'ALL':
         return df
     if range_norm == '1D':
@@ -76,7 +108,24 @@ def _slice_daily_df(df: pl.DataFrame, range_norm: str) -> pl.DataFrame:
 
 
 def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict, int]:
-    """Builds the `/api/ticker/<symbol>` JSON payload and HTTP status code."""
+    """Build the JSON payload and HTTP status code for ``/api/ticker/<symbol>``.
+
+    Parameters
+    ----------
+    symbol : str
+        Ticker symbol to inspect (stock, ETF, or fund).
+    range_param : str, optional
+        Requested chart horizon (default ``'1Y'``).
+
+    Returns
+    -------
+    tuple[dict, int]
+        Pair of ``(payload_dict, http_status_code)`` (200 on success, 404 if not found).
+
+    Notes
+    -----
+    [AI written]
+    """
     symbol_str = str(symbol).upper().strip()
     range_norm = str(range_param or '1Y').upper().strip()
     if range_norm not in ('1D', '5D', '1M', '6M', '1Y', '5Y', 'ALL'):
@@ -163,6 +212,22 @@ def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict
     freq_map = {1: 'Annual', 2: 'Semi-Annual', 4: 'Quarterly', 12: 'Monthly'}
 
     def _fmt_vol(val):
+        """Format a numeric share volume using ``K`` or ``M`` suffixes.
+
+        Parameters
+        ----------
+        val : float or None
+            Share volume value to format.
+
+        Returns
+        -------
+        str
+            Formatted volume string, or ``'N/A'`` for missing/non-positive values.
+
+        Notes
+        -----
+        [AI written]
+        """
         if val is None or val <= 0:
             return 'N/A'
         if val >= 1e6:
@@ -172,6 +237,22 @@ def get_ticker_stats_payload(symbol: str, range_param: str = '1Y') -> tuple[dict
         return f"{int(val)}"
 
     def _fmt_cap(val):
+        """Format a market capitalization dollar value using ``T``, ``B``, or ``M`` suffixes.
+
+        Parameters
+        ----------
+        val : float or None
+            Market capitalization in USD.
+
+        Returns
+        -------
+        str
+            Formatted currency string, or ``'N/A'`` for missing/non-positive values.
+
+        Notes
+        -----
+        [AI written]
+        """
         if val is None or val <= 0:
             return 'N/A'
         if val >= 1e12:

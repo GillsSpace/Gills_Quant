@@ -22,6 +22,17 @@ from unittest.mock import patch
 class TestLibFiles(unittest.TestCase):
 
     def setUp(self):
+        """Create an isolated temporary directory and status/filings fixture paths.
+
+        Returns
+        -------
+        None
+            Initializes temporary test directory attributes.
+
+        Notes
+        -----
+        [AI written]
+        """
         self.test_dir = tempfile.mkdtemp()
         self.test_path = Path(self.test_dir)
         self.status_file = self.test_path / 'status.json'
@@ -30,10 +41,31 @@ class TestLibFiles(unittest.TestCase):
         self.filings_file = self.universes_dir / 'todays_filing_symbols.json'
 
     def tearDown(self):
+        """Delete the temporary test directory after each test case.
+
+        Returns
+        -------
+        None
+            Removes ``self.test_dir`` recursively ignoring errors.
+
+        Notes
+        -----
+        [AI written]
+        """
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_update_status_and_nested_merge(self):
-        """Test update_status creates and merges nested dictionaries like cron_status and breakdown."""
+        """Verify ``update_status`` creates ``status.json`` and merges nested dictionaries.
+
+        Returns
+        -------
+        None
+            Asserts nested keys in ``cron_status`` are merged rather than overwritten.
+
+        Notes
+        -----
+        [AI written]
+        """
         # Initial write
         update_status({
             "hot_db_symbols_count": 100,
@@ -59,7 +91,17 @@ class TestLibFiles(unittest.TestCase):
         self.assertEqual(s2["cron_status"]["sec_rss_filings"], "Completed")
 
     def test_reset_daily_status_logic(self):
-        """Test reset_daily_status shifts filings, resets flags, prunes legacy keys, and resets cron matrix."""
+        """Verify ``reset_daily_status`` rolls filing counts, prunes legacy keys, and resets jobs.
+
+        Returns
+        -------
+        None
+            Asserts updated counters, cleared filings file, and reset cron matrix.
+
+        Notes
+        -----
+        [AI written]
+        """
         initial_data = {
             "u00_symbols_count": 9800,
             "hot_db_symbols_count": 9800,
@@ -118,7 +160,17 @@ class TestLibFiles(unittest.TestCase):
         self.assertEqual(cleared_filings, [])
 
     def test_update_cron_status_individual_job(self):
-        """Test that updating an individual cron status preserves other cron entries."""
+        """Verify updating a single cron job status preserves sibling job entries.
+
+        Returns
+        -------
+        None
+            Asserts only the targeted key in ``cron_status`` changes.
+
+        Notes
+        -----
+        [AI written]
+        """
         initial_data = {
             "cron_status": DEFAULT_CRON_STATUS.copy()
         }
@@ -135,7 +187,17 @@ class TestLibFiles(unittest.TestCase):
         self.assertEqual(res['cron_status']['daily_fundamentals'], 'Scheduled')
 
     def test_corrupted_status_json_recovery(self):
-        """Test that reset_daily_status recovers gracefully from malformed status.json."""
+        """Verify ``reset_daily_status`` recovers cleanly from a malformed ``status.json`` file.
+
+        Returns
+        -------
+        None
+            Asserts valid default status keys are rewritten after JSON parse failure.
+
+        Notes
+        -----
+        [AI written]
+        """
         with open(self.status_file, 'w') as f:
             f.write("{invalid json content---")
 
@@ -150,7 +212,17 @@ class TestLibFiles(unittest.TestCase):
         self.assertFalse(res['fundamental_data_pulled_today'])
 
     def test_secret_config_and_run_daily_catchup_and_retries(self):
-        """Test secrets/config.json loading and run_daily missed-job catch-up + retry logic."""
+        """Verify secret config loading plus ``run_daily`` catch-up, retry, and untracked modes.
+
+        Returns
+        -------
+        None
+            Asserts config overrides, retry recovery, deduplication, and midnight reset cleanup.
+
+        Notes
+        -----
+        [AI written]
+        """
         secrets_dir = self.test_path / "secrets"
         secrets_dir.mkdir(parents=True, exist_ok=True)
         (secrets_dir / "config.json").write_text(json.dumps({"portal_port": 5555, "ntfy_topic": "priv_topic"}))
@@ -161,6 +233,17 @@ class TestLibFiles(unittest.TestCase):
 
         calls = {"count": 0}
         def flaky_job():
+            """Fail on the first call and succeed on subsequent calls to exercise retry logic.
+
+            Returns
+            -------
+            None
+                Increments ``calls['count']`` and raises ``RuntimeError`` on the first invocation.
+
+            Notes
+            -----
+            [AI written]
+            """
             calls["count"] += 1
             if calls["count"] < 2:
                 raise RuntimeError("transient network hiccup")
@@ -225,7 +308,22 @@ class TestLibFiles(unittest.TestCase):
 
     @patch("logic.lib_notifications.send_ntfy_notification")
     def test_ntfy_cooldown_and_recovery(self, mock_send):
-        """Test send_ntfy_cooldown suppresses duplicate alerts and clear_ntfy_cooldown sends recovery once."""
+        """Verify ``send_ntfy_cooldown`` suppresses duplicates and ``clear_ntfy_cooldown`` notifies once.
+
+        Parameters
+        ----------
+        mock_send : MagicMock
+            Patched ``send_ntfy_notification`` callable.
+
+        Returns
+        -------
+        None
+            Asserts expected send counts and boolean return values.
+
+        Notes
+        -----
+        [AI written]
+        """
         sent1 = send_ntfy_cooldown("schwab_token", "Expired", "Token down", hours=6.0, base_path=self.test_path)
         sent2 = send_ntfy_cooldown("schwab_token", "Expired", "Token still down", hours=6.0, base_path=self.test_path)
         self.assertTrue(sent1)
@@ -240,7 +338,22 @@ class TestLibFiles(unittest.TestCase):
 
     @patch("logic.lib_notifications.send_ntfy_notification")
     def test_atomic_tokens_db_validation_and_install(self, _mock_send):
-        """Test install_tokens_db rejects corrupt bytes and atomically installs valid SQLite tokens.db."""
+        """Verify ``install_tokens_db`` rejects corrupt bytes and installs valid SQLite atomically.
+
+        Parameters
+        ----------
+        _mock_send : MagicMock
+            Patched ``send_ntfy_notification`` callable (unused).
+
+        Returns
+        -------
+        None
+            Asserts rejection of invalid payloads and successful installation of valid DB bytes.
+
+        Notes
+        -----
+        [AI written]
+        """
         target_db = self.test_path / "secrets" / "tokens.db"
         target_db.parent.mkdir(parents=True, exist_ok=True)
 

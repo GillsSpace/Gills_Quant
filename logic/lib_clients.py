@@ -28,13 +28,44 @@ class SchwabTokenUnavailableError(RuntimeError):
 
 
 def _load_keys(creds_file: str | Path | None = None) -> dict:
-    """Loads API credentials JSON from `secrets/keys.json` (or an explicit path)."""
+    """Load API credentials JSON from ``secrets/keys.json`` or an explicit path.
+
+    Parameters
+    ----------
+    creds_file : str or Path or None, optional
+        Path to the JSON credentials file; defaults to ``DEFAULT_KEYS_FILE``.
+
+    Returns
+    -------
+    dict
+        Parsed API credentials mapping.
+
+    Notes
+    -----
+    [AI written]
+    """
     c_path = Path(creds_file) if creds_file is not None else DEFAULT_KEYS_FILE
     with open(c_path, 'r', encoding='utf-8') as f:
         return json.load(f)
 
 
 def _parse_utc_iso(val: str | None) -> datetime | None:
+    """Parse an ISO-8601 timestamp string into a timezone-aware UTC datetime.
+
+    Parameters
+    ----------
+    val : str or None
+        ISO-8601 timestamp string to parse.
+
+    Returns
+    -------
+    datetime or None
+        Parsed UTC-aware datetime, or ``None`` if empty or unparseable.
+
+    Notes
+    -----
+    [AI written]
+    """
     if not val:
         return None
     try:
@@ -45,9 +76,22 @@ def _parse_utc_iso(val: str | None) -> datetime | None:
 
 
 def _read_schwab_token_row(tokens_db: str | Path | None = None) -> dict:
-    """
-    Single read-only SQLite reader for `secrets/tokens.db`.
-    Returns parsed access/refresh token metadata without ever triggering interactive auth.
+    """Read Schwab OAuth token metadata from SQLite in read-only mode.
+
+    Parameters
+    ----------
+    tokens_db : str or Path or None, optional
+        Path to ``tokens.db``; defaults to ``DEFAULT_TOKENS_DB``.
+
+    Returns
+    -------
+    dict
+        Token existence, error diagnostics, raw tokens, and computed validity/countdown fields.
+
+    Notes
+    -----
+    Never opens a write transaction or triggers interactive authentication.
+    [AI written]
     """
     db_path = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
     if not db_path.exists():
@@ -106,6 +150,22 @@ def _read_schwab_token_row(tokens_db: str | Path | None = None) -> dict:
 
 
 def _format_rt_expiry_display(info: dict) -> str:
+    """Format a human-readable Schwab refresh-token expiry string for dashboard display.
+
+    Parameters
+    ----------
+    info : dict
+        Token metadata dictionary returned by ``_read_schwab_token_row``.
+
+    Returns
+    -------
+    str
+        Formatted countdown or error status message.
+
+    Notes
+    -----
+    [AI written]
+    """
     if not info.get("exists"):
         return "Refresh token unavailable (tokens.db missing)"
     err_kind = info.get("error_kind")
@@ -133,9 +193,24 @@ def check_schwab_refresh_token(
     tokens_db: str | Path | None = None,
     min_remaining_seconds: int = SCHWAB_REFRESH_THRESHOLD_SECONDS,
 ) -> tuple[bool, str]:
-    """
-    Checks secrets/tokens.db in read-only mode to verify a usable Schwab refresh token exists
-    before invoking schwabdev (which otherwise prompts interactively via input()).
+    """Verify in read-only mode that a usable Schwab refresh token exists.
+
+    Parameters
+    ----------
+    tokens_db : str or Path or None, optional
+        Path to ``tokens.db``; defaults to ``DEFAULT_TOKENS_DB``.
+    min_remaining_seconds : int, optional
+        Minimum remaining token lifetime required to be considered valid.
+
+    Returns
+    -------
+    tuple[bool, str]
+        Pair of ``(is_valid, reason_message)``.
+
+    Notes
+    -----
+    Prevents ``schwabdev`` from blocking on interactive ``input()`` prompts when expired.
+    [AI written]
     """
     info = _read_schwab_token_row(tokens_db)
     if not info.get("exists") or info.get("error_kind"):
@@ -157,17 +232,37 @@ def check_schwab_refresh_token(
 
 
 def get_schwab_refresh_token_expiry_display(tokens_db: str | Path | None = None) -> str:
-    """
-    Read-only helper for dashboard display of Schwab refresh token expiration countdown.
-    Never opens a write transaction or interactive auth flow on secrets/tokens.db.
+    """Return a read-only countdown string for Schwab refresh-token expiration.
+
+    Parameters
+    ----------
+    tokens_db : str or Path or None, optional
+        Path to ``tokens.db``; defaults to ``DEFAULT_TOKENS_DB``.
+
+    Returns
+    -------
+    str
+        Human-readable expiration countdown or error status string.
+
+    Notes
+    -----
+    [AI written]
     """
     return _format_rt_expiry_display(_read_schwab_token_row(tokens_db))
 
 
 def create_client_schwab():
-    """
-    Creates and returns a Schwab client using schwabdev library.
-    Raises SchwabTokenUnavailableError instead of blocking on interactive auth if token is missing/expired.
+    """Create and return an authenticated ``schwabdev.Client`` without interactive prompts.
+
+    Returns
+    -------
+    schwabdev.Client
+        Configured Schwab API client backed by ``secrets/tokens.db``.
+
+    Notes
+    -----
+    Raises ``SchwabTokenUnavailableError`` if the refresh token is missing, unreadable, or expiring.
+    [AI re-factored]
     """
     tokens_db = DEFAULT_TOKENS_DB
 
@@ -178,6 +273,22 @@ def create_client_schwab():
     keys = _load_keys()
 
     def _reject_interactive_auth(_auth_url):
+        """Abort interactive OAuth prompts inside headless service calls.
+
+        Parameters
+        ----------
+        _auth_url : str
+            Authorization URL supplied by ``schwabdev`` (unused).
+
+        Returns
+        -------
+        None
+            Always raises ``SchwabTokenUnavailableError``.
+
+        Notes
+        -----
+        [AI written]
+        """
         raise SchwabTokenUnavailableError("Interactive Schwab re-authentication required")
 
     return sd.Client(
@@ -189,8 +300,16 @@ def create_client_schwab():
     )
 
 def create_client_alpaca_corporate_actions() -> CorporateActionsClient:
-    """
-    Creates and returns an Alpaca CorporateActionsClient using credentials from secrets/keys.json.
+    """Create an Alpaca ``CorporateActionsClient`` using credentials from ``secrets/keys.json``.
+
+    Returns
+    -------
+    CorporateActionsClient
+        Alpaca corporate-actions client configured with ``raw_data=True``.
+
+    Notes
+    -----
+    [AI written]
     """
     keys = _load_keys()
 
@@ -201,8 +320,16 @@ def create_client_alpaca_corporate_actions() -> CorporateActionsClient:
     )
 
 def test_client_schwab():
-    """
-    Tests the Schwab client by fetching and printing account information to standard output.
+    """Fetch and print Schwab account details to standard output for manual verification.
+
+    Returns
+    -------
+    None
+        Prints formatted account JSON payloads to stdout.
+
+    Notes
+    -----
+    [Wills]
     """
     client: sd.Client = create_client_schwab()
     accounts = client.account_details_all().json()
@@ -211,6 +338,17 @@ def test_client_schwab():
         print(json.dumps(account, indent=4))
 
 def ping_schwab_client():
+    """Check Schwab API connectivity and measure round-trip latency.
+
+    Returns
+    -------
+    dict
+        Status payload containing ``status``, ``code``, ``latency_ms``, and ``message``.
+
+    Notes
+    -----
+    [AI written]
+    """
     st = time.time()
     try:
         c = create_client_schwab()
@@ -226,6 +364,17 @@ def ping_schwab_client():
         return {'status': 'error', 'code': 500, 'latency_ms': 0, 'message': str(e)}
 
 def ping_alpaca_client():
+    """Check Alpaca corporate-actions API connectivity and measure latency.
+
+    Returns
+    -------
+    dict
+        Status payload containing ``status``, ``code``, ``latency_ms``, and ``message``.
+
+    Notes
+    -----
+    [AI written]
+    """
     st = time.time()
     try:
         ac = create_client_alpaca_corporate_actions()
@@ -243,6 +392,17 @@ def ping_alpaca_client():
         return {'status': 'error', 'code': 500, 'latency_ms': 0, 'message': str(e)}
 
 def ping_edgar_client():
+    """Check SEC EDGAR feed reachability and measure round-trip latency.
+
+    Returns
+    -------
+    dict
+        Status payload containing ``status``, ``code``, ``latency_ms``, and ``message``.
+
+    Notes
+    -----
+    [AI written]
+    """
     st = time.time()
     try:
         ua = get_config().get('sec_user_agent') or DEFAULT_CONFIG['sec_user_agent']
@@ -262,9 +422,21 @@ def ping_edgar_client():
 
 
 def get_schwab_token_status(tokens_db: str | Path | None = None) -> dict:
-    """
-    Read-only inspection of `secrets/tokens.db` returning detailed access & refresh token countdowns
-    for both the `/settings` laptop dashboard and the `:8001` mobile PWA.
+    """Return detailed read-only access and refresh token status metadata.
+
+    Parameters
+    ----------
+    tokens_db : str or Path or None, optional
+        Path to ``tokens.db``; defaults to ``DEFAULT_TOKENS_DB``.
+
+    Returns
+    -------
+    dict
+        Token validity flags, expiry countdowns, previews, and display text for portal/PWA UIs.
+
+    Notes
+    -----
+    [AI written]
     """
     info = _read_schwab_token_row(tokens_db)
     db_path = info["db_path"]
@@ -300,7 +472,24 @@ def get_schwab_token_status(tokens_db: str | Path | None = None) -> dict:
 
 
 def get_schwab_auth_url(callback_url: str = "https://127.0.0.1", creds_file: str | Path | None = None) -> dict:
-    """Generates the official Schwab OAuth2 login URL for laptop `/settings` or mobile PWA."""
+    """Generate the Schwab OAuth2 authorization URL for re-authentication.
+
+    Parameters
+    ----------
+    callback_url : str, optional
+        OAuth redirect URI registered with Schwab (default ``'https://127.0.0.1'``).
+    creds_file : str or Path or None, optional
+        Optional path to ``keys.json``; defaults to ``DEFAULT_KEYS_FILE``.
+
+    Returns
+    -------
+    dict
+        Dictionary containing ``auth_url`` and ``callback_url``.
+
+    Notes
+    -----
+    [AI written]
+    """
     keys = _load_keys(creds_file)
     app_key = keys['schwab']['app_key']
     url = f"https://api.schwabapi.com/v1/oauth/authorize?client_id={app_key}&redirect_uri={urllib.parse.quote(callback_url, safe='')}"
@@ -308,7 +497,23 @@ def get_schwab_auth_url(callback_url: str = "https://127.0.0.1", creds_file: str
 
 
 def validate_tokens_sqlite_file(candidate_path: str | Path) -> tuple[bool, str]:
-    """Verifies a candidate SQLite `tokens.db` passes `PRAGMA integrity_check` and contains valid Schwab tokens."""
+    """Validate that a candidate SQLite file is healthy and contains Schwab tokens.
+
+    Parameters
+    ----------
+    candidate_path : str or Path
+        Path to the SQLite ``tokens.db`` candidate file.
+
+    Returns
+    -------
+    tuple[bool, str]
+        Pair of ``(is_valid, reason_message)``.
+
+    Notes
+    -----
+    Runs ``PRAGMA integrity_check`` and verifies a populated ``schwabdev`` refresh token row.
+    [AI written]
+    """
     p = Path(candidate_path)
     if not p.exists() or p.stat().st_size < 100:
         return False, "Uploaded file is empty or too small to be a valid SQLite database"
@@ -338,12 +543,24 @@ def install_tokens_db(
     source: bytes | str | Path,
     tokens_db: str | Path | None = None,
 ) -> dict:
-    """
-    Atomically validates and installs a new `secrets/tokens.db` file:
-      1. Writes to a temporary sibling file
-      2. Runs SQLite `PRAGMA integrity_check` + `schwabdev` table validation
-      3. Backs up previous `tokens.db` -> `tokens.db.bak` and swaps via `os.replace()`
-      4. Clears any active Schwab token alert cooldown
+    """Atomically validate and install a new ``secrets/tokens.db`` file.
+
+    Parameters
+    ----------
+    source : bytes or str or Path
+        Raw SQLite bytes or path to a source ``tokens.db`` file.
+    tokens_db : str or Path or None, optional
+        Destination path; defaults to ``DEFAULT_TOKENS_DB``.
+
+    Returns
+    -------
+    dict
+        Result payload with ``status`` and updated ``token_status``.
+
+    Notes
+    -----
+    Validates integrity on a sibling temp file, backs up the prior DB to ``.db.bak``, swaps via ``os.replace``, and clears token alert cooldowns.
+    [AI written]
     """
     target = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -387,9 +604,26 @@ def refresh_schwab_tokens(
     tokens_db: str | Path | None = None,
     creds_file: str | Path | None = None,
 ) -> dict:
-    """
-    Exchanges a pasted Schwab redirect URL (`https://127.0.0.1/?code=...`) or forces an OAuth refresh
-    against an isolated temporary SQLite copy, then atomically installs it into `secrets/tokens.db`.
+    """Exchange a Schwab OAuth redirect URL/code or refresh existing tokens atomically.
+
+    Parameters
+    ----------
+    redirect_url_or_code : str or None, optional
+        Redirect URL (or authorization code) for a full refresh-token exchange; ``None`` forces access-token refresh.
+    tokens_db : str or Path or None, optional
+        Destination ``tokens.db`` path; defaults to ``DEFAULT_TOKENS_DB``.
+    creds_file : str or Path or None, optional
+        Optional path to ``keys.json``; defaults to ``DEFAULT_KEYS_FILE``.
+
+    Returns
+    -------
+    dict
+        Result payload with ``updated``, ``status``, and refreshed ``token_status``.
+
+    Notes
+    -----
+    Performs the exchange on a temporary SQLite copy before installing via ``install_tokens_db``.
+    [AI written]
     """
     target = Path(tokens_db) if tokens_db is not None else DEFAULT_TOKENS_DB
     keys = _load_keys(creds_file)
@@ -448,6 +682,17 @@ def refresh_schwab_tokens(
                 pass
 
 def ping_all_api_clients():
+    """Ping Schwab, Alpaca, and SEC EDGAR APIs and return combined health results.
+
+    Returns
+    -------
+    dict
+        Dictionary with keys ``schwab``, ``alpaca``, ``edgar``, and ET ``timestamp``.
+
+    Notes
+    -----
+    [AI written]
+    """
     return {
         'schwab': ping_schwab_client(),
         'alpaca': ping_alpaca_client(),
@@ -457,7 +702,22 @@ def ping_all_api_clients():
 
 
 def get_polygon_api_key(creds_file: str | Path | None = None) -> str | None:
-    """Returns the Polygon / Massive API key from secrets/keys.json if configured."""
+    """Read the Polygon/Massive API key from ``secrets/keys.json`` if configured.
+
+    Parameters
+    ----------
+    creds_file : str or Path or None, optional
+        Path to credentials JSON; defaults to ``DEFAULT_KEYS_FILE``.
+
+    Returns
+    -------
+    str or None
+        API key string, or ``None`` if the file is missing, unreadable, or lacks a key.
+
+    Notes
+    -----
+    [AI written]
+    """
     path = Path(creds_file) if creds_file is not None else DEFAULT_KEYS_FILE
     if not path.exists():
         return None
@@ -469,7 +729,29 @@ def get_polygon_api_key(creds_file: str | Path | None = None) -> str | None:
 
 
 def _polygon_paginated_get(initial_url: str, api_key: str, pace_seconds: float = 0.25, max_retries: int = 4) -> list[dict]:
-    """Fetches all paginated results from a Polygon v3 reference endpoint with automatic 429 Free-Tier backoff."""
+    """Fetch all pages from a Polygon v3 reference endpoint with rate-limit backoff.
+
+    Parameters
+    ----------
+    initial_url : str
+        Initial Polygon API endpoint URL.
+    api_key : str
+        Polygon/Massive API key appended to requests when missing.
+    pace_seconds : float, optional
+        Delay in seconds between consecutive paginated requests.
+    max_retries : int, optional
+        Maximum retry attempts per page on HTTP 429 or transient errors.
+
+    Returns
+    -------
+    list[dict]
+        Aggregated ``results`` records across all returned pages.
+
+    Notes
+    -----
+    Uses linear 13s backoff steps on HTTP 429 to accommodate the 5 req/min free tier.
+    [AI written]
+    """
     results: list[dict] = []
     url: str | None = initial_url
     headers = {'User-Agent': 'GillsQuant/2.0'}
@@ -514,8 +796,27 @@ def fetch_polygon_splits(
     ticker: str | None = None,
     pace_seconds: float = 0.25,
 ) -> list[dict]:
-    """
-    Fetches market-wide or single-ticker stock splits from Polygon/Massive indexed by true execution_date (ex-date).
+    """Fetch stock split events from Polygon/Massive indexed by execution date.
+
+    Parameters
+    ----------
+    start_date : str
+        Inclusive start ``execution_date`` (``YYYY-MM-DD``).
+    end_date : str or None, optional
+        Inclusive end ``execution_date``; queries only ``start_date`` when ``None``.
+    ticker : str or None, optional
+        Optional ticker symbol filter; fetches market-wide splits when ``None``.
+    pace_seconds : float, optional
+        Pause duration in seconds between paginated HTTP requests.
+
+    Returns
+    -------
+    list[dict]
+        List of Polygon split records, or an empty list if no API key is configured.
+
+    Notes
+    -----
+    [AI written]
     """
     api_key = get_polygon_api_key()
     if not api_key:
@@ -538,8 +839,27 @@ def fetch_polygon_dividends(
     ticker: str | None = None,
     pace_seconds: float = 0.25,
 ) -> list[dict]:
-    """
-    Fetches market-wide or single-ticker cash dividends from Polygon/Massive indexed by true ex_dividend_date.
+    """Fetch cash dividend events from Polygon/Massive indexed by ex-dividend date.
+
+    Parameters
+    ----------
+    start_date : str
+        Inclusive start ``ex_dividend_date`` (``YYYY-MM-DD``).
+    end_date : str or None, optional
+        Inclusive end ``ex_dividend_date``; queries only ``start_date`` when ``None``.
+    ticker : str or None, optional
+        Optional ticker symbol filter; fetches market-wide dividends when ``None``.
+    pace_seconds : float, optional
+        Pause duration in seconds between paginated HTTP requests.
+
+    Returns
+    -------
+    list[dict]
+        List of Polygon dividend records, or an empty list if no API key is configured.
+
+    Notes
+    -----
+    [AI written]
     """
     api_key = get_polygon_api_key()
     if not api_key:

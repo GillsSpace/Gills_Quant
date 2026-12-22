@@ -9,7 +9,17 @@ from logic.lib_time import now_et
 
 
 def get_dashboard_stats() -> dict | None:
-    """Calculates operational dashboard statistics for the homepage from the Parquet Lakehouse."""
+    """Calculate operational homepage statistics from the latest Lakehouse snapshot.
+
+    Returns
+    -------
+    dict or None
+        Dictionary of storage, freshness, top mover, health, and API status metrics, or ``None`` if empty.
+
+    Notes
+    -----
+    [AI written]
+    """
     snap = DataReader.return_latest_schwab_5m(fmt='polars')
     days = DataReader.available_days()
     idents = DataReader.available_idents()

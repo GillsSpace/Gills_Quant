@@ -31,6 +31,17 @@ EDGAR_FILINGS_ALL_FILE = HISTORIC_DAILY_DIR / 'edgar_filings_all.parquet'
 
 
 def _get_sec_headers() -> dict[str, str]:
+    """Build HTTP request headers containing the configured SEC EDGAR User-Agent.
+
+    Returns
+    -------
+    dict[str, str]
+        Dictionary with the required ``User-Agent`` header for SEC requests.
+
+    Notes
+    -----
+    [AI written]
+    """
     ua = get_config().get('sec_user_agent') or DEFAULT_CONFIG['sec_user_agent']
     return {'User-Agent': str(ua)}
 
@@ -202,9 +213,24 @@ TAG_MAP = {
 
 
 def lookup_cik(symbol: str, ticker_cik_map: dict) -> str | None:
-    """
-    Resolves a Schwab-formatted symbol (e.g. 'AAPL', 'BRK/B', 'ABR/PRD') to a 10-digit SEC CIK.
-    Tries exact match, slash-to-dash variants ('BRK-B', 'ABR-PD', 'ABR-PRD'), and parent issuer before '/PR'.
+    """Resolve a Schwab-formatted ticker symbol to its 10-digit SEC CIK.
+
+    Parameters
+    ----------
+    symbol : str
+        Ticker symbol (e.g., ``'AAPL'``, ``'BRK/B'``, ``'ABR/PRD'``).
+    ticker_cik_map : dict
+        Mapping of normalized ticker strings to 10-digit zero-padded CIK strings.
+
+    Returns
+    -------
+    str or None
+        10-digit SEC CIK string if matched, or ``None`` if not found.
+
+    Notes
+    -----
+    Tries exact match, slash-to-dash preferred/class variants, and parent issuer before ``/PR``.
+    [AI written]
     """
     if not symbol or not ticker_cik_map:
         return None
@@ -227,6 +253,22 @@ def lookup_cik(symbol: str, ticker_cik_map: dict) -> str | None:
 
 
 def _persist_ticker_cik_map(ticker_map: dict) -> None:
+    """Write the ticker-to-CIK mapping atomically to ``sec_ticker_cik.parquet``.
+
+    Parameters
+    ----------
+    ticker_map : dict
+        Mapping of ticker symbols to 10-digit CIK strings.
+
+    Returns
+    -------
+    None
+        Writes the sorted Parquet cache file via ``atomic_write_parquet``.
+
+    Notes
+    -----
+    [AI written]
+    """
     df_map = pl.DataFrame({
         'ticker': list(ticker_map.keys()),
         'cik': list(ticker_map.values()),
@@ -235,9 +277,22 @@ def _persist_ticker_cik_map(ticker_map: dict) -> None:
 
 
 def get_ticker_cik_map(force_refresh: bool = False) -> dict:
-    """
-    Downloads and caches the official SEC Ticker -> CIK mapping in `data/reference/sec_ticker_cik.parquet`.
-    Auto-refreshes if the cached map is older than 7 days or trivially truncated (<100 entries).
+    """Load or download the official SEC ticker-to-CIK mapping cache.
+
+    Parameters
+    ----------
+    force_refresh : bool, optional
+        If ``True``, bypass the local Parquet cache and re-fetch from SEC.
+
+    Returns
+    -------
+    dict
+        Mapping of ticker symbols to 10-digit zero-padded CIK strings.
+
+    Notes
+    -----
+    Auto-refreshes if the cached file is older than 7 days or contains fewer than 100 entries.
+    [AI written]
     """
     if not force_refresh and TICKER_CIK_PARQUET_FILE.exists():
         file_age_days = (time.time() - TICKER_CIK_PARQUET_FILE.stat().st_mtime) / (3600 * 24)
@@ -292,8 +347,23 @@ def get_ticker_cik_map(force_refresh: bool = False) -> dict:
 
 
 def fetch_sec_company_facts(cik: str, sleep_sec: float = 0.11) -> dict:
-    """
-    Fetches official SEC XBRL company facts for a given CIK directly in-memory.
+    """Fetch official SEC XBRL company facts JSON directly into memory.
+
+    Parameters
+    ----------
+    cik : str
+        10-digit SEC CIK identifier (zero-padded automatically if shorter).
+    sleep_sec : float, optional
+        Rate-limit sleep duration in seconds before issuing the request (default ``0.11``).
+
+    Returns
+    -------
+    dict
+        Parsed SEC ``companyfacts`` JSON payload, or an empty dictionary on failure/missing CIK.
+
+    Notes
+    -----
+    [AI written]
     """
     if not cik:
         return {}
@@ -310,6 +380,24 @@ def fetch_sec_company_facts(cik: str, sleep_sec: float = 0.11) -> dict:
 
 
 def _safe_float(val, default=np.nan):
+    """Convert a value to ``float``, returning ``default`` on ``None``, ``NaN``, or errors.
+
+    Parameters
+    ----------
+    val : Any
+        Input value to convert.
+    default : float, optional
+        Fallback value returned when conversion fails or yields ``NaN`` (default ``np.nan``).
+
+    Returns
+    -------
+    float
+        Converted finite/valid float value or ``default``.
+
+    Notes
+    -----
+    [AI written]
+    """
     if val is None:
         return default
     try:
@@ -320,6 +408,24 @@ def _safe_float(val, default=np.nan):
 
 
 def _duration_days(start_str: str, end_str: str) -> int | None:
+    """Compute the calendar-day span between two ISO date strings.
+
+    Parameters
+    ----------
+    start_str : str
+        Period start date string (at least ``YYYY-MM-DD`` prefix).
+    end_str : str
+        Period end date string (at least ``YYYY-MM-DD`` prefix).
+
+    Returns
+    -------
+    int or None
+        Number of days between start and end, or ``None`` if either input is missing or invalid.
+
+    Notes
+    -----
+    [AI written]
+    """
     if not start_str or not end_str:
         return None
     try:
@@ -331,12 +437,26 @@ def _duration_days(start_str: str, end_str: str) -> int | None:
 
 
 def _classify_period(start_str: str, end_str: str, form: str) -> str | None:
-    """
-    Classifies an XBRL fact duration to prevent mixing 6m/9m YTD cumulative numbers with 3m quarterly numbers:
-    - 'INSTANT': Balance sheet item with no start date
-    - 'Q': Standalone ~3-month quarter (65..115 days)
-    - 'FY': Standalone ~12-month annual period (340..390 days)
-    - None: Cumulative 6-month / 9-month YTD or irregular stub period (excluded from Q/FY flow series)
+    """Classify an XBRL fact duration into instant, standalone quarter, or full year.
+
+    Parameters
+    ----------
+    start_str : str
+        XBRL fact start date string, or empty for balance-sheet instants.
+    end_str : str
+        XBRL fact period end date string.
+    form : str
+        SEC filing form type (e.g., ``'10-Q'``, ``'10-K'``, ``'10-K/A'``).
+
+    Returns
+    -------
+    str or None
+        ``'INSTANT'`` (no start date), ``'Q'`` (65–115 days), ``'FY'`` (340–390 days), or ``None`` for cumulative/stub periods.
+
+    Notes
+    -----
+    Prevents mixing 6m/9m YTD cumulative flow numbers with standalone 3-month quarterly figures.
+    [AI written]
     """
     if not start_str:
         return 'INSTANT'
@@ -351,6 +471,22 @@ def _classify_period(start_str: str, end_str: str, form: str) -> str | None:
 
 
 def _compute_derived_metrics(extracted: dict) -> dict:
+    """Populate derived profitability, cash flow, leverage, and liquidity metrics in place.
+
+    Parameters
+    ----------
+    extracted : dict
+        Dictionary of raw extracted XBRL financial line items.
+
+    Returns
+    -------
+    dict
+        The mutated ``extracted`` dictionary augmented with derived metrics and ratios.
+
+    Notes
+    -----
+    [AI written]
+    """
     rev = _safe_float(extracted.get('revenue'))
     cogs = _safe_float(extracted.get('costOfGoodsSold'))
     op_inc = _safe_float(extracted.get('operatingIncome'))
@@ -382,6 +518,24 @@ def _compute_derived_metrics(extracted: dict) -> dict:
     extracted['freeCashFlow'] = (op_cf - capex) if not np.isnan(op_cf) else np.nan
 
     def _safe_ratio(num, den):
+        """Divide ``num`` by ``den``, returning ``np.nan`` for missing, NaN, or zero inputs.
+
+        Parameters
+        ----------
+        num : float or None
+            Numerator value.
+        den : float or None
+            Denominator value.
+
+        Returns
+        -------
+        float
+            Quotient ``num / den``, or ``np.nan`` if undefined.
+
+        Notes
+        -----
+        [AI written]
+        """
         if num is None or den is None or np.isnan(num) or np.isnan(den) or den == 0:
             return np.nan
         return num / den
@@ -398,9 +552,26 @@ def _compute_derived_metrics(extracted: dict) -> dict:
 
 
 def extract_point_in_time_sec_fundamentals(facts: dict, target_day: str, prefer_period: str = 'Q') -> dict:
-    """
-    Parses SEC XBRL company facts as of target_day (filed <= target_day).
+    """Extract point-in-time SEC XBRL fundamentals filed on or before ``target_day``.
+
+    Parameters
+    ----------
+    facts : dict
+        SEC ``companyfacts`` JSON payload for a single issuer.
+    target_day : str
+        Point-in-time cutoff date in ``YYYY-MM-DD`` format (``filed <= target_day``).
+    prefer_period : str, optional
+        Preferred flow period classification (``'Q'`` or ``'FY'``).
+
+    Returns
+    -------
+    dict
+        Dictionary of extracted line items, metadata, and derived ratios.
+
+    Notes
+    -----
     Strictly rejects 6m/9m cumulative YTD entries in Q2/Q3 10-Qs when standalone quarterly/annual values exist.
+    [AI written]
     """
     target_clean = str(target_day)[:10]
     if not facts or 'facts' not in facts or 'us-gaap' not in facts['facts']:
@@ -463,9 +634,25 @@ def extract_point_in_time_sec_fundamentals(facts: dict, target_day: str, prefer_
 
 
 def extract_all_sec_filings(facts: dict, symbol: str, cik: str = "") -> list[dict]:
-    """
-    Extracts the full ~18-year point-in-time filing history ('Q' 3-month quarters & 'FY' 12-month annuals)
-    from a single SEC companyfacts payload, attaching balance-sheet instants and derived ratios to each filing.
+    """Extract the full multi-year point-in-time filing history from a ``companyfacts`` payload.
+
+    Parameters
+    ----------
+    facts : dict
+        SEC ``companyfacts`` JSON payload for a single issuer.
+    symbol : str
+        Normalized ticker symbol attached to each output row.
+    cik : str, optional
+        10-digit SEC CIK attached to each output row.
+
+    Returns
+    -------
+    list[dict]
+        List of standalone quarterly (``'Q'``) and annual (``'FY'``) filing rows with derived metrics.
+
+    Notes
+    -----
+    [AI written]
     """
     if not facts or 'facts' not in facts or 'us-gaap' not in facts['facts']:
         return []
@@ -580,6 +767,22 @@ def extract_all_sec_filings(facts: dict, symbol: str, cik: str = "") -> list[dic
 
 
 def rows_to_edgar_df(rows: list[dict]) -> pl.DataFrame:
+    """Convert raw EDGAR filing dictionaries into a schema-conformant, deduplicated Polars DataFrame.
+
+    Parameters
+    ----------
+    rows : list[dict]
+        List of filing row dictionaries produced by ``extract_all_sec_filings``.
+
+    Returns
+    -------
+    pl.DataFrame
+        Sorted DataFrame matching ``EDGAR_SCHEMA`` and deduplicated on ``(ident, period_type, period_end, filed_date)``.
+
+    Notes
+    -----
+    [AI written]
+    """
     schema = EDGAR_SCHEMA
 
     if not rows:
@@ -608,11 +811,30 @@ def sync_month_edgar_parquet(
     months_dir: Path | None = None,
     all_filings_path: Path | None = None,
 ) -> Path | None:
-    """
-    Writes a self-contained data/months/YYYY-MM/edgar_filings.parquet containing:
-      1. Every stock's trailing-4-quarters ('Q') + latest annual ('FY') active baseline prior to YYYY-MM-01
-      2. All new filings submitted during YYYY-MM
-    Makes each monthly folder 100% standalone for external hard-drive copy-paste.
+    """Write a self-contained monthly ``edgar_filings.parquet`` archive.
+
+    Parameters
+    ----------
+    year : int
+        Four-digit calendar year.
+    month : int
+        Calendar month number (1–12).
+    all_filings_df : pl.DataFrame or None, optional
+        Preloaded full filings history DataFrame; read from disk if ``None``.
+    months_dir : Path or None, optional
+        Override path to the ``months/`` directory.
+    all_filings_path : Path or None, optional
+        Override path to ``edgar_filings_all.parquet``.
+
+    Returns
+    -------
+    Path or None
+        Path to the written monthly Parquet file, or ``None`` if no source data exists.
+
+    Notes
+    -----
+    Includes each stock's trailing 4 quarters + latest FY baseline prior to ``YYYY-MM-01`` plus all filings submitted during ``YYYY-MM``.
+    [AI written]
     """
     src_path = all_filings_path or EDGAR_FILINGS_ALL_FILE
     if all_filings_df is None:
@@ -655,9 +877,22 @@ def sync_month_edgar_parquet(
 
 
 def update_ticker_cik_map(max_retries: int = 5) -> dict:
-    """
-    Fetches SEC ticker -> CIK map with up to max_retries retries and exponential backoff.
-    Executed nightly at 03:15 AM.
+    """Refresh and persist the SEC ticker-to-CIK mapping with retries and backoff.
+
+    Parameters
+    ----------
+    max_retries : int, optional
+        Maximum download attempts before raising (default ``5``).
+
+    Returns
+    -------
+    dict
+        Refreshed ticker-to-CIK mapping dictionary.
+
+    Notes
+    -----
+    Scheduled nightly at 03:15 AM ET.
+    [AI written]
     """
     for attempt in range(1, max_retries + 1):
         try:
@@ -682,9 +917,24 @@ def update_ticker_cik_map(max_retries: int = 5) -> dict:
 
 
 def _poll_efts_ciks(start_date: str, end_date: str) -> set[str] | None:
-    """
-    Queries SEC's official EFTS JSON search index with pagination so peak earnings days (>100 filings)
-    never drop filings. Returns None if response is not JSON (e.g. XML mock in unit tests).
+    """Query SEC's paginated EFTS JSON index for CIKs filing in a date range.
+
+    Parameters
+    ----------
+    start_date : str
+        Inclusive start filing date in ``YYYY-MM-DD`` format.
+    end_date : str
+        Inclusive end filing date in ``YYYY-MM-DD`` format.
+
+    Returns
+    -------
+    set[str] or None
+        Set of 10-digit CIK strings with matching filings, or ``None`` if the response is not JSON.
+
+    Notes
+    -----
+    Paginates so peak earnings days (>100 filings) are not truncated; returns ``None`` for XML test mocks.
+    [AI written]
     """
     ciks: set[str] = set()
     offset = 0
@@ -721,6 +971,17 @@ def _poll_efts_ciks(start_date: str, end_date: str) -> set[str] | None:
 
 
 def _poll_atom_rss_ciks() -> set[str]:
+    """Poll SEC EDGAR Atom RSS feeds for recent 10-Q and 10-K filing CIKs.
+
+    Returns
+    -------
+    set[str]
+        Set of 10-digit CIK strings parsed from recent RSS feed entry titles.
+
+    Notes
+    -----
+    [AI written]
+    """
     ciks: set[str] = set()
     headers = _get_sec_headers()
     for form_type in ('10-Q', '10-K'):
@@ -744,11 +1005,28 @@ def detect_todays_filing_symbols(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> list:
-    """
-    Detects universe symbols with new 10-Q / 10-K / 10-Q/A / 10-K/A filings via paginated SEC EFTS search
-    (falling back to SEC Atom RSS feed). Defaults to a `yesterday..today` ET window so the 03:15 ET
-    nightly run catches all prior-day filings (SEC EDGAR opens at 06:00 ET); supports explicit date ranges
-    for server-downtime catch-up.
+    """Detect universe symbols with new 10-Q, 10-K, or amendment filings.
+
+    Parameters
+    ----------
+    universe_symbols : list or None, optional
+        Optional subset of ticker symbols to match; uses the master universe if ``None``.
+    max_retries : int, optional
+        Maximum retry attempts for SEC feed requests (default ``5``).
+    start_date : str or None, optional
+        Explicit inclusive start date (``YYYY-MM-DD``); defaults to yesterday ET.
+    end_date : str or None, optional
+        Explicit inclusive end date (``YYYY-MM-DD``); defaults to today ET.
+
+    Returns
+    -------
+    list
+        Sorted list of ticker symbols with detected filings in the query window.
+
+    Notes
+    -----
+    Uses paginated EFTS search with Atom RSS fallback. Defaults to ``yesterday..today`` ET so the 03:15 ET run captures prior-day filings.
+    [AI written]
     """
     if universe_symbols is None:
         try:
@@ -807,9 +1085,25 @@ def rebuild_current_edgar_data_file(
     max_retries: int = 5,
     sync_history: bool | None = None,
 ) -> Any:
-    """
-    Rebuilds data/reference/current_edgar_data.parquet (and updates edgar_filings_all.parquet)
-    by streaming SEC XBRL company facts in-memory.
+    """Rebuild ``current_edgar_data.parquet`` and update full filing history in memory.
+
+    Parameters
+    ----------
+    universe_symbols : list or None, optional
+        Optional list of ticker symbols to rebuild; uses the master universe when ``None``.
+    max_retries : int, optional
+        Maximum retry attempts per symbol request (default ``5``).
+    sync_history : bool or None, optional
+        Control whether ``edgar_filings_all.parquet`` and monthly archives are synced.
+
+    Returns
+    -------
+    pl.DataFrame
+        Rebuilt current EDGAR fundamentals snapshot DataFrame.
+
+    Notes
+    -----
+    [AI written]
     """
     if universe_symbols is None:
         try:
@@ -869,9 +1163,27 @@ def update_current_edgar_data_file(
     max_retries: int = 5,
     sync_history: bool | None = None,
 ) -> Any:
-    """
-    Incrementally updates data/reference/current_edgar_data.parquet,
-    data/historic_daily/edgar_filings_all.parquet, and current month's edgar_filings.parquet.
+    """Incrementally update current EDGAR fundamentals, history, and monthly archive.
+
+    Parameters
+    ----------
+    symbols_to_update : list or None, optional
+        Specific ticker symbols to refresh; reads today's detected filing list when ``None``.
+    universe_symbols : list or None, optional
+        Optional universe list used for fallback context and validation.
+    max_retries : int, optional
+        Maximum retry attempts per SEC request (default ``5``).
+    sync_history : bool or None, optional
+        Control whether ``edgar_filings_all.parquet`` and monthly archives are synced.
+
+    Returns
+    -------
+    pl.DataFrame
+        Updated current EDGAR fundamentals snapshot DataFrame.
+
+    Notes
+    -----
+    [AI written]
     """
     if universe_symbols is None:
         try:

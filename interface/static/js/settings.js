@@ -109,6 +109,14 @@ const presets = {
     }
 };
 
+/**
+ * Apply a named color theme preset, persist it to ``localStorage``, and highlight its card.
+ *
+ * @param {string} key - Theme preset key defined in ``presets``.
+ * @returns {void}
+ *
+ * [AI written]
+ */
 function selectTheme(key) {
     const theme = presets[key];
     if (!theme) return;
@@ -130,6 +138,13 @@ document.addEventListener('DOMContentLoaded', function() {
     selectTheme(activeKey);
 });
 
+/**
+ * Request the Schwab OAuth2 login URL from the backend and open it in a new browser tab.
+ *
+ * @returns {Promise<void>} Resolves once the authorization URL request completes.
+ *
+ * [AI written]
+ */
 async function openSchwabAuth() {
     const msg = document.getElementById('tok-action-msg');
     msg.style.color = 'var(--sub-color)';
@@ -151,6 +166,14 @@ async function openSchwabAuth() {
     }
 }
 
+/**
+ * Submit a Schwab token refresh request using either a pasted redirect URL or existing refresh token.
+ *
+ * @param {boolean} requireRedirect - When ``true``, require and send the pasted OAuth redirect URL.
+ * @returns {Promise<void>} Resolves once the backend refresh call and UI update finish.
+ *
+ * [AI written]
+ */
 async function submitTokenRefresh(requireRedirect) {
     const msg = document.getElementById('tok-action-msg');
     const input = document.getElementById('schwab-redirect-input');
@@ -186,6 +209,13 @@ async function submitTokenRefresh(requireRedirect) {
     }
 }
 
+/**
+ * Upload a selected SQLite ``tokens.db`` file for server-side validation and atomic installation.
+ *
+ * @returns {Promise<void>} Resolves once the upload response has been reflected in the UI.
+ *
+ * [AI written]
+ */
 async function uploadTokensFile() {
     const msg = document.getElementById('tok-action-msg');
     const fileInput = document.getElementById('tokens-db-file');

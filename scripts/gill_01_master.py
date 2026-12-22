@@ -50,6 +50,17 @@ from logic.lib_time import now_et, round_to_nearest_5m
 # ==============================================================================
 
 def step_sec_edgar_pipeline():
+    """Run the nightly SEC EDGAR pipeline to refresh CIK mappings, filings, and XBRL store.
+
+    Returns
+    -------
+    None
+        Updates ``sec_ticker_cik.parquet``, ``status.json``, and EDGAR Parquet stores.
+
+    Notes
+    -----
+    [AI written]
+    """
     update_ticker_cik_map(max_retries=5)
 
     filing_symbols = detect_todays_filing_symbols(max_retries=5)
@@ -63,12 +74,44 @@ def step_sec_edgar_pipeline():
 
 
 def step_daily_fundamentals(date_str: str):
+    """Ingest daily Schwab fundamentals and corporate actions for ``date_str``.
+
+    Parameters
+    ----------
+    date_str : str
+        Target date in ``YYYY-MM-DD`` format.
+
+    Returns
+    -------
+    None
+        Writes daily fundamentals/actions and marks ``fundamental_data_pulled_today`` in ``status.json``.
+
+    Notes
+    -----
+    [AI written]
+    """
     DM.save_fVar_data(date_str)
     DM.save_corporate_actions_for_day(date_str)
     update_status({"fundamental_data_pulled_today": True})
 
 
 def step_universe_regeneration(token_ok: bool):
+    """Regenerate the master ``u00`` universe and run gap/new-symbol backfills when authorized.
+
+    Parameters
+    ----------
+    token_ok : bool
+        Whether a valid Schwab refresh token is currently available for backfills.
+
+    Returns
+    -------
+    None
+        Updates universe CSVs, optional backfills, and ``status.json`` breakdown metrics.
+
+    Notes
+    -----
+    [AI written]
+    """
     u_stats = UM.regen_csv("u00") or {}
     if token_ok:
         DM.backfill_missing_days_and_corporate_actions()
@@ -81,6 +124,22 @@ def step_universe_regeneration(token_ok: bool):
 
 
 def step_nightly_compaction(date_str: str):
+    """Compact staging ticks, run weekly/prior-month consolidation, and refresh UI telemetry cache.
+
+    Parameters
+    ----------
+    date_str : str
+        Current date string in ``YYYY-MM-DD`` format.
+
+    Returns
+    -------
+    None
+        Compacts Lakehouse archives, updates ``status.json`` size metrics, and refreshes ``daily_metrics.parquet``.
+
+    Notes
+    -----
+    [AI written]
+    """
     trim_stats = DM.compact_staging_days() or {}
     update_status({
         "lakehouse_active_days_count": trim_stats.get("num_days_after", 0),
@@ -110,6 +169,17 @@ def step_nightly_compaction(date_str: str):
 # ==============================================================================
 
 def run_tick():
+    """Execute one 5-minute master service cycle including quotes, daily jobs, and heartbeat.
+
+    Returns
+    -------
+    None
+        Performs midnight resets, 5m quote pulls, daily job scheduling, and Healthchecks ping.
+
+    Notes
+    -----
+    [AI written]
+    """
     st = tm.time()
     dt_et = round_to_nearest_5m(now_et())
     date_str = dt_et.strftime("%Y-%m-%d")
@@ -181,7 +251,17 @@ def run_tick():
 
 
 def run_service_loop():
-    """Continuous 5-minute systemd service loop (`Restart=always`)."""
+    """Run the continuous 5-minute systemd service loop aligned to wall-clock slots.
+
+    Returns
+    -------
+    None
+        Loops indefinitely executing ``run_tick()`` shortly after each 5-minute boundary.
+
+    Notes
+    -----
+    [AI written]
+    """
     DM.ensure_dirs()
     print("[Gills Quant Master Service] Started continuous 5-minute loop.", flush=True)
     last_slot = None
@@ -204,6 +284,17 @@ def run_service_loop():
 
 
 def main():
+    """Entry point that launches the continuous Gill-01 master service loop.
+
+    Returns
+    -------
+    None
+        Delegates execution to ``run_service_loop()``.
+
+    Notes
+    -----
+    [AI re-factored]
+    """
     run_service_loop()
 
 
