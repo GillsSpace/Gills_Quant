@@ -85,3 +85,59 @@ Keep these vendor/table quirks in mind in all research, notebooks, and productio
 5. **5m Intraday vs. 1d Historic Survivorship Rules**:
    - Looping directly over `5m` data (`return_schwab_5m()`, `build_panel_5m()`) only sees active `u00` tickers at that timestamp (survivorship-bias-free).
    - Looping over `1d` historic data (`return_schwab_1d_historic()`, `build_panel_1d_historic()`) requires explicit point-in-time inclusion masks (`universe_1d` or `DynamicFilter` price/liquidity/market-cap rules).
+
+---
+
+## 8. Function Documentation & Authorship Audit Standard
+
+Every function, method, property, dunder, and nested helper in tracked Python and JS/JSX source files must include concise, standardized documentation covering:
+
+1. A brief, clear description of what the function does.
+2. Every parameter (excluding `self`/`cls`; omit `Parameters` when parameterless, and include `*args`/`**kwargs` when present).
+3. What it returns (or `Yields` for generators/context managers, even when returning `None` to describe the side effect).
+4. An **authorship audit tag** at the very end for auditability:
+   - `[Wills]`: Originally written by Wills and substantively unchanged.
+   - `[AI re-factored]`: Originally written by Wills and subsequently refactored or modified by AI.
+   - `[AI written]`: Written from scratch by AI.
+   - Pre-AI git baseline reference: commit `3f0c0a5` (2026-06-01).
+
+### Python Format (`mkdocstrings` `docstring_style: numpy`)
+
+Always place the authorship tag inside a final `Notes` section as the **last non-blank line** of the docstring. Placing the tag directly after `Returns` without a `Notes` header causes `griffe`/`mkdocstrings` to misparse it as a second `Returns` entry. Preserve concise technical caveats (e.g., PIT rules, error budgets, thread safety) in `Notes` above the tag.
+
+```python
+"""Brief, clear description of what the function does.
+
+Parameters
+----------
+param_name : type
+    Brief, clear description of the parameter.
+
+Returns
+-------
+return_type
+    Brief, clear description of what is returned (or ``None`` and its side effect).
+
+Notes
+-----
+Optional concise technical caveat.
+[AI written]
+"""
+```
+
+Use `Yields` in place of `Returns` for generators/context managers (e.g., `logic/lib_files.py::_status_lock`), and use raw strings (`r"""..."""`) if a docstring contains literal backslashes.
+
+### JavaScript / JSX Format (JSDoc)
+
+```javascript
+/**
+ * Brief, clear description of what the function does.
+ *
+ * @param {type} paramName - Brief description of the parameter.
+ * @returns {type} Brief description of what is returned.
+ *
+ * [AI written]
+ */
+```
+
+Omit `@param` lines when parameterless, always include `@returns`, and place the authorship tag on the final line before `*/`.
